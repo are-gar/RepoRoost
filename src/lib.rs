@@ -18,7 +18,7 @@ pub const MAX_PROJECTS: usize = 2000;
 pub const MAX_STAR_PAGES: usize = 50;
 pub const MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_CUSTOM_NAME: usize = 80;
-pub const SORTABLE: [&str; 4] = ["name", "repo", "published", "status"];
+pub const SORTABLE: [&str; 5] = ["name", "repo", "source", "published", "status"];
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -27,6 +27,10 @@ pub const SORTABLE: [&str; 4] = ["name", "repo", "published", "status"];
 pub enum GitHubError {
     NotFound(String),
     RateLimit(String),
+    /// The server could not be reached at all (DNS, refused, timeout, certificate).
+    Network(String),
+    /// The project exists but has no official release (only tags, or nothing).
+    NoReleases(String),
     Other(String),
 }
 
@@ -34,12 +38,26 @@ impl GitHubError {
     pub fn not_found() -> Self {
         GitHubError::NotFound("Not found (wrong name, or a private repository).".into())
     }
+    /// What a check says when a project that was added earlier can no longer be found.
+    pub fn not_found_check() -> Self {
+        GitHubError::NotFound(NOT_FOUND_CHECK.into())
+    }
+    /// Short text for a 5xx answer (also the 52x codes Cloudflare uses).
+    pub fn server_down(code: u32) -> Self {
+        GitHubError::Other(format!("Server down (HTTP {}). Try later.", code))
+    }
 }
+
+pub const NOT_FOUND_CHECK: &str = "Not found (deleted or private).";
 
 impl fmt::Display for GitHubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GitHubError::NotFound(m) | GitHubError::RateLimit(m) | GitHubError::Other(m) => f.write_str(m),
+            GitHubError::NotFound(m)
+            | GitHubError::RateLimit(m)
+            | GitHubError::Network(m)
+            | GitHubError::NoReleases(m)
+            | GitHubError::Other(m) => f.write_str(m),
         }
     }
 }
@@ -50,6 +68,8 @@ pub trait Net {
     fn api_get(&self, path: &str, token: &str) -> Result<Value, GitHubError>;
     /// GET the public releases.atom feed of owner/repo; the body as text.
     fn feed_get(&self, owner: &str, repo: &str) -> Result<String, GitHubError>;
+    /// GET a public JSON document from any host (GitLab, Gitea / Forgejo, ...); no credentials are sent.
+    fn http_json(&self, url: &str) -> Result<Value, GitHubError>;
     /// API calls left this hour, as reported by the last API response.
     fn rate_remaining(&self) -> Option<i64>;
 }
@@ -79,6 +99,12 @@ pub struct Release {
 pub struct Project {
     pub owner: String,
     pub repo: String,
+    /// Only for projects that are not on github.com: "codeberg.org", or "http://host:3000" when typed so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// "gitlab" or "gitea" (Forgejo / Codeberg speak the Gitea API). Present together with `host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub title: String,
     pub description: String,
     pub html_url: String,
@@ -95,6 +121,64 @@ pub struct Project {
     /// projects added by hand are never touched by a sync.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub starred: bool,
+    /// Starred by the user. Only written when true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub favorite: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Window size, position and maximized state, restored on the next start. Size is in logical
+/// units (100% scaling); x / y are screen pixels (virtual desktop, may be negative).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub maximized: bool,
+}
+
+const MAX_COORD: i64 = 100_000;
+
+/// A clean WindowState from untrusted JSON, or None.
+pub fn normalize_window(raw: Option<&Value>) -> Option<WindowState> {
+    let o = raw?.as_object()?;
+    let num = |k: &str| -> Option<i32> {
+        let n = o.get(k)?.as_i64()?;
+        if n.abs() > MAX_COORD { None } else { Some(n as i32) }
+    };
+    let (x, y, w, h) = (num("x")?, num("y")?, num("w")?, num("h")?);
+    if w < 100 || h < 100 {
+        return None;
+    }
+    Some(WindowState { x, y, w, h, maximized: o.get("maximized") == Some(&Value::Bool(true)) })
+}
+
+/// Where to open the window: (x, y, w, h) in pixels; x / y are None for "use the default place".
+/// `monitors` are work areas (left, top, right, bottom). The title bar must overlap a monitor by at
+/// least 100 x 30 pixels (scaled), else the saved position is dropped (monitor unplugged, resolution
+/// changed) and only the size is kept. Size never goes below the minimum or above the monitor.
+pub fn fit_window(win: &WindowState, monitors: &[(i32, i32, i32, i32)], min_w: i32, min_h: i32, scale: f64) -> (Option<i32>, Option<i32>, i32, i32) {
+    let w = ((win.w as f64 * scale).round() as i32).max(min_w);
+    let h = ((win.h as f64 * scale).round() as i32).max(min_h);
+    if monitors.is_empty() {
+        return (None, None, w, h);
+    }
+    let need_w = (100.0 * scale) as i32;
+    let need_h = (30.0 * scale) as i32;
+    let (x, y) = (win.x, win.y);
+    for &(l, t, r, b) in monitors {
+        let ow = (x + w).min(r) - x.max(l);
+        let oh = (y + need_h).min(b) - y.max(t);
+        if ow >= need_w.min(w) && oh >= need_h / 2 {
+            return (Some(x), Some(y), w.min((r - l).max(min_w)), h.min((b - t).max(min_h)));
+        }
+    }
+    let (l, t, r, b) = monitors[0];
+    (None, None, w.min((r - l).max(min_w)), h.min((b - t).max(min_h)))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,11 +194,13 @@ pub struct Settings {
     /// Local time ("YYYY-MM-DDTHH:MM:SS") of the last finished star sync or full update check.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_sync: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new() }
+        Settings { token: String::new(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), window: None }
     }
 }
 
@@ -140,7 +226,7 @@ fn is_name_char(c: char) -> bool {
 /// `^[A-Za-z0-9_.-]{1,100}$`
 pub fn valid_name(s: &str) -> bool {
     let n = s.chars().count();
-    (1..=100).contains(&n) && s.chars().all(is_name_char)
+    (1..=100).contains(&n) && s.chars().all(is_name_char) && !s.chars().all(|c| c == '.') // no "." / ".." (path tricks)
 }
 
 fn take_name(s: &str) -> (&str, &str) {
@@ -203,12 +289,16 @@ fn str_field(v: Option<&Value>, limit: usize) -> String {
     }
 }
 
-/// Only ever open https://github.com/... links, whatever a JSON file says.
-pub fn safe_github_url(url: Option<&str>, fallback: &str) -> String {
+/// Only ever open links that live on the project's own host, whatever a JSON file says.
+pub fn safe_url(url: Option<&str>, base: &str, fallback: &str) -> String {
     match url {
-        Some(u) if u.starts_with("https://github.com/") && u.chars().count() < 500 && !u.chars().any(|c| c.is_whitespace()) => u.to_string(),
+        Some(u) if u.starts_with(&format!("{}/", base)) && u.chars().count() < 500 && !u.chars().any(|c| c.is_whitespace()) => u.to_string(),
         _ => fallback.to_string(),
     }
+}
+
+pub fn safe_github_url(url: Option<&str>, fallback: &str) -> String {
+    safe_url(url, "https://github.com", fallback)
 }
 
 fn id_value(v: Option<&Value>) -> Option<Id> {
@@ -259,8 +349,68 @@ pub fn url_unquote(s: &str) -> String {
 // ---------------------------------------------------------------------------
 // Project helpers
 // ---------------------------------------------------------------------------
+fn host_of(p: &Project) -> Option<&str> {
+    p.host.as_deref().filter(|h| !h.is_empty())
+}
+
 pub fn project_key(p: &Project) -> String {
-    format!("{}/{}", p.owner, p.repo).to_lowercase()
+    match host_of(p) {
+        Some(h) => format!("{}/{}/{}", host_label(h), p.owner, p.repo).to_lowercase(),
+        None => format!("{}/{}", p.owner, p.repo).to_lowercase(),
+    }
+}
+
+pub fn project_base(p: &Project) -> String {
+    match host_of(p) {
+        Some(h) => host_base(h),
+        None => "https://github.com".to_string(),
+    }
+}
+
+pub fn repo_page(p: &Project) -> String {
+    format!("{}/{}/{}", project_base(p), p.owner, p.repo)
+}
+
+/// The page listing the project's releases (used when no exact release link is known).
+pub fn release_page(p: &Project) -> String {
+    let tail = if p.kind.as_deref() == Some("gitlab") { "/-/releases" } else { "/releases" };
+    format!("{}{}", repo_page(p), tail)
+}
+
+/// What the Repository column shows: owner/repo, with the host in front for other hosts.
+pub fn repo_label(p: &Project) -> String {
+    match host_of(p) {
+        Some(h) => format!("{}/{}/{}", host_label(h), p.owner, p.repo),
+        None => format!("{}/{}", p.owner, p.repo),
+    }
+}
+
+/// What the Repository column shows: owner/repo (the host is in the Source column).
+pub fn repo_path(p: &Project) -> String {
+    format!("{}/{}", p.owner, p.repo)
+}
+
+/// Where the project lives: GitHub, GitLab, Codeberg, or the server's own address.
+pub fn source_label(p: &Project) -> String {
+    match host_of(p) {
+        None => "GitHub".to_string(),
+        Some(h) => {
+            let shown = host_label(h);
+            match shown.to_lowercase().as_str() {
+                "github.com" => "GitHub".to_string(),
+                "gitlab.com" => "GitLab".to_string(),
+                "codeberg.org" => "Codeberg".to_string(),
+                _ => shown.to_string(),
+            }
+        }
+    }
+}
+
+/// Order of the Source column: GitHub, GitLab, Codeberg, then other servers A-Z.
+fn source_key(p: &Project) -> (usize, String) {
+    let name = source_label(p);
+    let rank = ["GitHub", "GitLab", "Codeberg"].iter().position(|n| *n == name).unwrap_or(3);
+    (rank, name.to_lowercase())
 }
 
 pub fn display_name(p: &Project) -> String {
@@ -311,6 +461,64 @@ pub fn status_rank(p: &Project) -> i32 {
     }
 }
 
+/// "error", "update", "none" (no releases) or "ok": the same split that colours the rows.
+pub fn status_kind(p: &Project) -> &'static str {
+    if p.error.is_some() {
+        "error"
+    } else if has_update(p) {
+        "update"
+    } else if p.latest.is_none() {
+        "none"
+    } else {
+        "ok"
+    }
+}
+
+/// Choices of the status filter: (value, menu text). "all" shows everything.
+pub const STATUS_FILTERS: [(&str, &str); 6] = [
+    ("all", "All projects"),
+    ("favorite", "\u{2605} Favorites"),
+    ("update", "Updates available"),
+    ("error", "Errors"),
+    ("ok", "Up to date"),
+    ("none", "No releases"),
+];
+
+/// Menu text of a status filter value ("All projects" for anything unknown).
+pub fn status_filter_text(kind: &str) -> &'static str {
+    STATUS_FILTERS.iter().find(|f| f.0 == kind).map_or(STATUS_FILTERS[0].1, |f| f.1)
+}
+
+/// Which projects (by index, in their current order) match the search text and the status
+/// filter. Every word of the search text must appear (any case) in the project name or the
+/// repository address, so "emu rom" finds "Emu Roms" and "owner/emu-roms". Only decides what is
+/// shown; nothing is changed.
+pub fn filter_matches(projects: &[Project], query: &str, kind: &str) -> Vec<bool> {
+    let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+    projects
+        .iter()
+        .map(|p| {
+            if kind == "favorite" {
+                if !p.favorite {
+                    return false;
+                }
+            } else if kind != "all" && status_kind(p) != kind {
+                return false;
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let hay = format!("{} {} {}", display_name(p), repo_label(p), source_label(p)).to_lowercase();
+            terms.iter().all(|t| hay.contains(t.as_str()))
+        })
+        .collect()
+}
+
+/// Project column text: a star in front of favorites. Display only; never sorted or searched.
+pub fn star_name(p: &Project) -> String {
+    if p.favorite { format!("\u{2605} {}", display_name(p)) } else { display_name(p) }
+}
+
 /// Text of the "Current release" cell.
 pub fn release_label(p: &Project) -> String {
     let latest = match &p.latest {
@@ -359,7 +567,7 @@ pub fn apply_result(p: &mut Project, latest: Option<Release>, err: Option<String
 // ---------------------------------------------------------------------------
 // Normalizing untrusted input
 // ---------------------------------------------------------------------------
-fn normalize_release(v: Option<&Value>, owner: &str, repo: &str) -> Option<Release> {
+fn normalize_release(v: Option<&Value>, base: &str, fallback: &str) -> Option<Release> {
     let r = v?.as_object()?;
     let tag = str_field(r.get("tag"), 200);
     let id = match id_value(r.get("id")) {
@@ -376,7 +584,7 @@ fn normalize_release(v: Option<&Value>, owner: &str, repo: &str) -> Option<Relea
         tag,
         name: str_field(r.get("name"), 300),
         published_at: str_field(r.get("published_at"), 40),
-        url: safe_github_url(r.get("url").and_then(|u| u.as_str()), &format!("https://github.com/{}/{}/releases", owner, repo)),
+        url: safe_url(r.get("url").and_then(|u| u.as_str()), base, fallback),
         prerelease: r.get("prerelease").map_or(false, truthy),
         source,
     })
@@ -399,8 +607,16 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
     let owned;
     let o = match raw {
         Value::String(s) => {
-            let (owner, repo) = parse_repo(s)?;
-            owned = json!({ "owner": owner, "repo": repo });
+            let r = parse_project_ref(s)?;
+            if !r.host.is_empty() && r.kind.is_none() {
+                return None; // an unknown server cannot be identified offline
+            }
+            let (owner, repo) = split_path(&r.segs);
+            owned = if r.host.is_empty() {
+                json!({ "owner": owner, "repo": repo })
+            } else {
+                json!({ "owner": owner, "repo": repo, "host": r.host, "kind": r.kind })
+            };
             obj = owned.as_object()?;
             obj
         }
@@ -409,7 +625,25 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
     };
     let owner = o.get("owner")?.as_str()?;
     let repo = o.get("repo")?.as_str()?;
-    if !valid_name(owner) || !valid_name(repo) {
+    let (host, kind): (Option<String>, Option<String>) = match o.get("host") {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::String(h)) if h.is_empty() || h == "github.com" => (None, None),
+        Some(Value::String(h)) => {
+            let h = h.to_lowercase();
+            match o.get("kind").and_then(|k| k.as_str()) {
+                Some(k @ ("gitlab" | "gitea")) if valid_host(&h) => (Some(h), Some(k.to_string())),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let owner_ok = if host.is_some() {
+        let n = owner.split('/').count();
+        (1..MAX_PATH_SEGMENTS).contains(&n) && owner.split('/').all(valid_name)
+    } else {
+        valid_name(owner)
+    };
+    if !owner_ok || !valid_name(repo) {
         return None;
     }
     let title = str_field(o.get("title"), 200);
@@ -419,22 +653,29 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
     };
     let error = str_field(o.get("error"), 300);
     let seen_tag = str_field(o.get("seen_tag"), 200);
-    Some(Project {
+    let mut p = Project {
         owner: owner.to_string(),
         repo: repo.to_string(),
+        host,
+        kind,
         title: if title.is_empty() { repo.to_string() } else { title },
         description: str_field(o.get("description"), 500),
-        html_url: safe_github_url(o.get("html_url").and_then(|u| u.as_str()), &format!("https://github.com/{}/{}", owner, repo)),
+        html_url: String::new(),
         include_prereleases: o.get("include_prereleases").map_or(true, truthy),
         fmt: if o.get("fmt").and_then(|f| f.as_i64()) == Some(2) { Some(2) } else { None },
-        latest: normalize_release(o.get("latest"), owner, repo),
+        latest: None,
         seen_id: id_value(o.get("seen_id")),
         seen_tag: if seen_tag.is_empty() { None } else { Some(seen_tag) },
         last_checked: str_field(o.get("last_checked"), 40),
         error: if error.is_empty() { None } else { Some(error) },
         custom_name: if custom.is_empty() { None } else { Some(custom) },
         starred: o.get("starred").map_or(false, truthy),
-    })
+        favorite: o.get("favorite") == Some(&Value::Bool(true)),
+    };
+    let base = project_base(&p);
+    p.html_url = safe_url(o.get("html_url").and_then(|u| u.as_str()), &base, &repo_page(&p));
+    p.latest = normalize_release(o.get("latest"), &base, &release_page(&p));
+    Some(p)
 }
 
 /// (projects, skipped) or None if there is no project list. Accepts {"projects": [...]}, a bare list,
@@ -502,6 +743,7 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.sort_asc = s.get("sort_asc") != Some(&Value::Bool(false));
         data.settings.github_user = clean_user(&str_field(s.get("github_user"), 100)).unwrap_or_default();
         data.settings.last_sync = str_field(s.get("last_sync"), 19);
+        data.settings.window = normalize_window(s.get("window"));
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
     Some(data)
@@ -563,7 +805,20 @@ pub fn sort_order(projects: &[Project], col: &str, asc: bool) -> Vec<usize> {
             let (pa, pb) = (&projects[a], &projects[b]);
             dir((title_key(pa), project_key(pa)).cmp(&(title_key(pb), project_key(pb))))
         }),
-        "repo" => idx.sort_by(|&a, &b| dir(project_key(&projects[a]).cmp(&project_key(&projects[b])))),
+        // what the column shows (owner/repo); the full key only breaks ties
+        "repo" => idx.sort_by(|&a, &b| {
+            let (pa, pb) = (&projects[a], &projects[b]);
+            dir((repo_path(pa).to_lowercase(), project_key(pa)).cmp(&(repo_path(pb).to_lowercase(), project_key(pb))))
+        }),
+        // GitHub, GitLab, Codeberg, then other servers A-Z. Same source: A-Z by name in either
+        // direction (the second sort is stable, so the name order is kept).
+        "source" => {
+            idx.sort_by(|&a, &b| {
+                let (pa, pb) = (&projects[a], &projects[b]);
+                (title_key(pa), project_key(pa)).cmp(&(title_key(pb), project_key(pb)))
+            });
+            idx.sort_by(|&a, &b| dir(source_key(&projects[a]).cmp(&source_key(&projects[b]))));
+        }
         "published" => {
             let (mut dated, mut undated): (Vec<usize>, Vec<usize>) = idx.into_iter().partition(|&i| !published(&projects[i]).is_empty());
             dated.sort_by(|&a, &b| {
@@ -607,6 +862,8 @@ pub struct RepoInfo {
     pub title: String,
     pub description: String,
     pub html_url: String,
+    pub host: Option<String>,
+    pub kind: Option<String>,
 }
 
 pub fn fetch_repo_info(net: &dyn Net, owner: &str, repo: &str, token: &str) -> Result<RepoInfo, GitHubError> {
@@ -620,13 +877,17 @@ pub fn fetch_repo_info(net: &dyn Net, owner: &str, repo: &str, token: &str) -> R
         html_url: if s("html_url").is_empty() { format!("https://github.com/{}", full) } else { s("html_url") },
         owner: ro,
         repo: rr,
+        host: None,
+        kind: None,
     })
 }
 
 fn newest_release(net: &dyn Net, owner: &str, repo: &str, token: &str) -> Result<Option<Release>, GitHubError> {
     let data = match net.api_get(&format!("/repos/{}/{}/releases?per_page=10", owner, repo), token) {
         Ok(d) => d,
-        Err(GitHubError::NotFound(_)) => return Ok(None),
+        // An existing repository without releases answers 200 with an empty list; a 404 here
+        // means the repository itself is gone (or private), so do not hide it.
+        Err(GitHubError::NotFound(_)) => return Err(GitHubError::not_found_check()),
         Err(e) => return Err(e),
     };
     for r in data.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -640,7 +901,7 @@ fn newest_release(net: &dyn Net, owner: &str, repo: &str, token: &str) -> Result
 fn newest_tag(net: &dyn Net, owner: &str, repo: &str, token: &str) -> Result<Option<Release>, GitHubError> {
     let data = match net.api_get(&format!("/repos/{}/{}/tags?per_page=1", owner, repo), token) {
         Ok(d) => d,
-        Err(GitHubError::NotFound(_)) => return Ok(None),
+        Err(GitHubError::NotFound(_)) => return Err(GitHubError::not_found_check()),
         Err(e) => return Err(e),
     };
     let t = match data.as_array().and_then(|a| a.first()) {
@@ -819,14 +1080,270 @@ pub fn get_latest(net: &dyn Net, owner: &str, repo: &str, token: &str, include_p
 }
 
 // ---------------------------------------------------------------------------
+// Other hosts: GitLab, Gitea / Forgejo (Codeberg) and self-hosted servers.
+// Public repositories only, no token, official releases only (not bare tags).
+// A GitHub project has no "host" / "kind" keys, so GitHub-only files stay as they were.
+// ---------------------------------------------------------------------------
+/// host -> kind ("gitea" also covers Forgejo, which speaks the same API)
+pub const KNOWN_HOSTS: [(&str, &str); 4] = [("gitlab.com", "gitlab"), ("codeberg.org", "gitea"), ("gitea.com", "gitea"), ("code.forgejo.org", "gitea")];
+pub const MAX_PATH_SEGMENTS: usize = 20;
+
+fn known_kind(netloc: &str) -> Option<&'static str> {
+    KNOWN_HOSTS.iter().find(|(h, _)| *h == netloc).map(|(_, k)| *k)
+}
+
+/// `^(http://)?[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$`
+pub fn valid_host(h: &str) -> bool {
+    let rest = h.strip_prefix("http://").unwrap_or(h);
+    let (name, port) = match rest.split_once(':') {
+        Some((n, p)) => (n, Some(p)),
+        None => (rest, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let b = name.as_bytes();
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    !b.is_empty() && b.len() <= 253 && alnum(b[0]) && alnum(b[b.len() - 1]) && b.iter().all(|&c| alnum(c) || c == b'.' || c == b'-')
+}
+
+/// Base URL of a stored host: "codeberg.org" -> https://codeberg.org; "http://x:3000" stays http.
+pub fn host_base(host: &str) -> String {
+    if host.starts_with("http://") { host.to_string() } else { format!("https://{}", host) }
+}
+
+pub fn host_label(host: &str) -> &str {
+    host.strip_prefix("http://").unwrap_or(host)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectRef {
+    /// "" = github.com; otherwise "example.org" (https) or "http://example.org:3000" (only when typed so).
+    pub host: String,
+    /// "gitlab" / "gitea" for known hosts, None for an unknown server (found out when adding).
+    pub kind: Option<String>,
+    /// [owner, repo] for GitHub / Gitea; the full path for GitLab (groups and subgroups).
+    pub segs: Vec<String>,
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
+    if s.len() >= p.len() && s.is_char_boundary(p.len()) && s[..p.len()].eq_ignore_ascii_case(p) { Some(&s[p.len()..]) } else { None }
+}
+
+pub fn split_path(segs: &[String]) -> (String, String) {
+    match segs.split_last() {
+        Some((last, head)) => (head.join("/"), last.clone()),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// Understand a pasted project reference (GitHub, or any other host).
+pub fn parse_project_ref(text: &str) -> Option<ProjectRef> {
+    let text = text.trim();
+    if let Some((o, r)) = parse_repo(text) {
+        return Some(ProjectRef { host: String::new(), kind: None, segs: vec![o, r] });
+    }
+    let (https, rest) = if let Some(r) = strip_prefix_ci(text, "https://") {
+        (true, Some(r))
+    } else if let Some(r) = strip_prefix_ci(text, "http://") {
+        (false, Some(r))
+    } else {
+        (true, None)
+    };
+    let (netloc, path): (String, String) = match rest {
+        Some(r) => {
+            let r = r.split_whitespace().next().unwrap_or(""); // a URL ends at the first whitespace
+            let nend = r.find(['/', '?', '#']).unwrap_or(r.len());
+            let path = r[nend..].split(['?', '#']).next().unwrap_or("");
+            (r[..nend].to_ascii_lowercase(), path.to_string())
+        }
+        None => {
+            // "codeberg.org/owner/repo" without the scheme
+            if text.chars().any(|c| c.is_whitespace() || c == '?' || c == '#') {
+                return None;
+            }
+            let end = text.find('/')?;
+            let nl = text[..end].to_ascii_lowercase();
+            let name = nl.split(':').next().unwrap_or("");
+            if !name.contains('.') || name.split('.').any(|l| l.is_empty() || !l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                return None;
+            }
+            (nl, text[end..].to_string())
+        }
+    };
+    if netloc.contains('@') || netloc == "github.com" || netloc == "www.github.com" {
+        return None;
+    }
+    let host = if https { netloc.clone() } else { format!("http://{}", netloc) };
+    if !valid_host(&host) {
+        return None;
+    }
+    let kind = known_kind(&netloc);
+    let mut path = path.split("/-/").next().unwrap_or("").to_string();
+    if path.ends_with("/-") {
+        path.truncate(path.len() - 2);
+    }
+    let mut segs: Vec<String> = path.split('/').filter(|x| !x.is_empty()).map(String::from).collect();
+    if let Some(l) = segs.last_mut() {
+        if let Some(x) = l.strip_suffix(".git") {
+            *l = x.to_string();
+        }
+    }
+    if segs.len() < 2 || segs.len() > MAX_PATH_SEGMENTS || !segs.iter().all(|x| valid_name(x)) {
+        return None;
+    }
+    if kind == Some("gitea") {
+        segs.truncate(2);
+    }
+    Some(ProjectRef { host, kind: kind.map(String::from), segs })
+}
+
+fn api_url(base: &str, kind: &str, path: &[String], tail: &str) -> String {
+    if kind == "gitea" {
+        format!("{}/api/v1/repos/{}{}", base, path.iter().map(|x| url_quote(x)).collect::<Vec<_>>().join("/"), tail)
+    } else {
+        format!("{}/api/v4/projects/{}{}", base, url_quote(&path.join("/")), tail)
+    }
+}
+
+fn host_info(net: &dyn Net, base: &str, host: &str, kind: &str, path: &[String]) -> Result<RepoInfo, GitHubError> {
+    let d = net.http_json(&api_url(base, kind, path, ""))?;
+    if !d.is_object() {
+        return Err(GitHubError::Other("Unexpected answer from the server.".into()));
+    }
+    let key = if kind == "gitea" { "full_name" } else { "path_with_namespace" };
+    let full = d.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or_else(|| GitHubError::NotFound("Not found on this server.".into()))?;
+    let parts: Vec<String> = full.split('/').map(String::from).collect();
+    if !(2..=MAX_PATH_SEGMENTS).contains(&parts.len()) || !parts.iter().all(|x| valid_name(x)) {
+        return Err(GitHubError::Other("Unexpected project name from the server.".into()));
+    }
+    let (owner, repo) = split_path(&parts);
+    let page = format!("{}/{}", base, full);
+    let url_key = if kind == "gitea" { "html_url" } else { "web_url" };
+    let title = str_field(d.get("name"), 200);
+    Ok(RepoInfo {
+        title: if title.is_empty() { repo.clone() } else { title },
+        description: str_field(d.get("description"), 500),
+        html_url: safe_url(d.get(url_key).and_then(|v| v.as_str()), base, &page),
+        owner,
+        repo,
+        host: Some(host.to_string()),
+        kind: Some(kind.to_string()),
+    })
+}
+
+/// One release object from the server -> this app's release (None if unusable).
+fn host_release(base: &str, kind: &str, owner: &str, repo: &str, r: &Value) -> Option<Release> {
+    if !r.is_object() || r.get("draft").map_or(false, truthy) {
+        return None;
+    }
+    let tag = str_field(r.get("tag_name"), 200);
+    if tag.is_empty() {
+        return None;
+    }
+    let full = format!("{}/{}", owner, repo);
+    let pick = |a: &str, b: &str| {
+        let x = str_field(r.get(a), 40);
+        if x.is_empty() { str_field(r.get(b), 40) } else { x }
+    };
+    let (id, when, url, fallback, pre) = if kind == "gitea" {
+        let id = match r.get("id") {
+            Some(Value::Number(n)) if n.is_i64() => Id::Int(n.as_i64().unwrap_or(0)),
+            _ => Id::Str(tag.clone()),
+        };
+        (id, pick("published_at", "created_at"), r.get("html_url"), format!("{}/{}/releases/tag/{}", base, full, url_quote(&tag)), r.get("prerelease").map_or(false, truthy))
+    } else {
+        if r.get("upcoming_release").map_or(false, truthy) {
+            return None; // dated in the future: not released yet
+        }
+        let url = r.get("_links").and_then(|l| l.get("self"));
+        (Id::Str(tag.clone()), pick("released_at", "created_at"), url, format!("{}/{}/-/releases/{}", base, full, url_quote(&tag)), false)
+    };
+    Some(Release {
+        id,
+        name: str_field(r.get("name"), 300),
+        published_at: when,
+        url: safe_url(url.and_then(|v| v.as_str()), base, &fallback),
+        prerelease: pre,
+        source: "release".into(),
+        tag,
+    })
+}
+
+/// Newest official release of a project on another host, or None if it has none.
+pub fn fetch_latest_host(net: &dyn Net, host: &str, kind: &str, owner: &str, repo: &str, include_pre: bool) -> Result<Option<Release>, GitHubError> {
+    let base = host_base(host);
+    let path: Vec<String> = format!("{}/{}", owner, repo).split('/').map(String::from).collect();
+    let tail = if kind == "gitea" { "/releases?limit=10" } else { "/releases?per_page=10" };
+    let data = net.http_json(&api_url(&base, kind, &path, tail))?;
+    let arr = data.as_array().ok_or_else(|| GitHubError::Other("Unexpected answer from the server.".into()))?;
+    let rels: Vec<Release> = arr.iter().filter_map(|r| host_release(&base, kind, owner, repo, r)).collect();
+    if !include_pre {
+        if let Some(r) = rels.iter().find(|r| !r.prerelease) {
+            return Ok(Some(r.clone()));
+        }
+    }
+    Ok(rels.into_iter().next())
+}
+
+/// Add-time lookup on another host: find out what the server is, check that the project exists and has
+/// an official release.
+pub fn resolve_project(net: &dyn Net, host: &str, kind: Option<&str>, segs: &[String], include_pre: bool) -> Result<(RepoInfo, Release), GitHubError> {
+    let base = host_base(host);
+    let kinds: Vec<&str> = match kind {
+        Some(k) => vec![k],
+        None => vec!["gitea", "gitlab"],
+    };
+    let mut last: Option<GitHubError> = None;
+    for k in kinds {
+        let path: &[String] = if k == "gitea" { &segs[..segs.len().min(2)] } else { segs };
+        let attempt = host_info(net, &base, host, k, path).and_then(|info| {
+            let latest = fetch_latest_host(net, host, k, &info.owner, &info.repo, include_pre)?;
+            Ok((info, latest))
+        });
+        match attempt {
+            Err(e @ GitHubError::Network(_)) => return Err(e), // unreachable: another kind will not help
+            Err(e) => {
+                if last.is_none() {
+                    last = Some(e);
+                }
+            }
+            Ok((info, None)) => {
+                return Err(GitHubError::NoReleases(format!("{} has no official releases (only tags, or nothing yet), so it cannot be tracked.", info.title)));
+            }
+            Ok((info, Some(l))) => return Ok((info, l)),
+        }
+    }
+    match last {
+        Some(e) if kind.is_some() || !matches!(e, GitHubError::NotFound(_)) => Err(e),
+        _ => Err(GitHubError::NotFound(format!("Could not find this project on {}. It must be a public repository on a GitLab, Gitea or Forgejo server.", host_label(host)))),
+    }
+}
+
+/// Latest release for a GitHub project (host "") or one on another host.
+pub fn fetch_latest_for(net: &dyn Net, host: &str, kind: Option<&str>, owner: &str, repo: &str, token: &str, include_pre: bool) -> Result<Option<Release>, GitHubError> {
+    let r = if host.is_empty() {
+        get_latest(net, owner, repo, token, include_pre)
+    } else {
+        fetch_latest_host(net, host, kind.unwrap_or("gitea"), owner, repo, include_pre)
+    };
+    match r {
+        Err(GitHubError::NotFound(_)) => Err(GitHubError::not_found_check()),
+        other => other,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Column layout (pixels at 96 DPI; the GUI scales them)
 // ---------------------------------------------------------------------------
-pub const COL_BASE: [i32; 6] = [230, 280, 150, 125, 260, 140];
-pub const COL_MIN: [i32; 6] = [120, 120, 90, 115, 120, 110];
+pub const COL_BASE: [i32; 7] = [230, 250, 125, 150, 125, 260, 140];
+pub const COL_MIN: [i32; 7] = [120, 120, 95, 90, 115, 120, 110];
 
 /// Column widths for `avail` pixels, proportional to the preferred widths. Wider than the preferred
 /// total: all grow by the same ratio; narrower: each shrinks toward its minimum at the same rate.
-/// The rounding remainder goes to the Status column (index 4).
+/// The rounding remainder goes to the Status column (index 5).
 pub fn layout_columns(base: &[i32], low: &[i32], avail: i32) -> Vec<i32> {
     let total_pref: i32 = base.iter().sum();
     let total_low: i32 = low.iter().sum();
@@ -837,9 +1354,9 @@ pub fn layout_columns(base: &[i32], low: &[i32], avail: i32) -> Vec<i32> {
         base.iter().zip(low).map(|(&p, &lo)| lo as f64 + (p - lo) as f64 * t).collect()
     };
     let mut sizes: Vec<i32> = target.iter().zip(low).map(|(&x, &lo)| (x as i32).max(lo)).collect();
-    if avail >= total_low && sizes.len() > 4 {
+    if avail >= total_low && sizes.len() > 5 {
         let sum: i32 = sizes.iter().sum();
-        sizes[4] += (avail - sum).max(0);
+        sizes[5] += (avail - sum).max(0);
     }
     sizes
 }
@@ -887,6 +1404,8 @@ fn repo_info_from_api(r: &Value) -> Option<RepoInfo> {
         html_url: safe_github_url(r.get("html_url").and_then(|v| v.as_str()), &format!("https://github.com/{}/{}", owner, repo)),
         owner,
         repo,
+        host: None,
+        kind: None,
     })
 }
 

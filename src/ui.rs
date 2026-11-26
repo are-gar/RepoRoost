@@ -36,9 +36,16 @@ pub const ID_LIST: i32 = 111;
 pub const ID_STATUS: i32 = 112;
 pub const ID_LABEL: i32 = 113;
 pub const ID_PENCIL: i32 = 114;
-pub const ID_STARS: i32 = 115;
-pub const ID_LASTSYNC: i32 = 116;
+pub const ID_FLABEL: i32 = 115;
+pub const ID_FILTER: i32 = 116;
+pub const ID_FKIND: i32 = 117;
+pub const ID_FCLEAR: i32 = 118;
+pub const ID_FCOUNT: i32 = 119;
+pub const ID_STARS: i32 = 120;
+pub const ID_LASTSYNC: i32 = 121;
 const TIMER_PENCIL: usize = 77;
+const TIMER_FILTER: usize = 78;
+const M_KIND: u32 = 300; // 301..=306 pick a status filter
 const G_EDIT: u16 = 0xE70F;
 // popup menu ids
 const M_OPEN: u32 = 201;
@@ -48,6 +55,8 @@ const M_RENAME: u32 = 204;
 const M_RESET: u32 = 205;
 const M_PRE: u32 = 206;
 const M_REMOVE: u32 = 207;
+const M_CHECKSEL: u32 = 209;
+const M_FAV: u32 = 210;
 const M_COPY: u32 = 208;
 // private window messages
 const WM_JOB: u32 = WM_APP + 1;
@@ -56,9 +65,10 @@ const WM_RENAMED: u32 = WM_APP + 3;
 const WM_TRACKED: u32 = WM_APP + 4;
 const WM_STARTUP: u32 = WM_APP + 5;
 
-const COLS: [(&str, &str); 6] = [
+const COLS: [(&str, &str); 7] = [
     ("name", "Project"),
     ("repo", "Repository"),
+    ("source", "Source"),
     ("release", "Current release"),
     ("published", "Published"),
     ("status", "Status"),
@@ -77,6 +87,8 @@ const G_EXPORT: u16 = 0xE898;
 const G_MOON: u16 = 0xE708;
 const G_SUN: u16 = 0xE706;
 const G_STAR: u16 = 0xE734;
+const G_FILTER: u16 = 0xE71C;
+const G_CLEAR: u16 = 0xE894;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -120,6 +132,9 @@ pub fn palette(dark: bool) -> Palette {
 struct Ctl {
     label: HWND,
     entry: HWND,
+    flabel: HWND,
+    filter: HWND,
+    fcount: HWND,
     list: HWND,
     header: HWND,
     status: HWND,
@@ -142,8 +157,8 @@ struct Brushes {
 
 pub enum Job {
     Added(Result<(RepoInfo, Option<Release>), String>),
-    /// `full`: every project was checked (counts as a sync).
-    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, full: bool },
+    /// `full`: every project was checked to the end (counts as a sync).
+    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, limit: Option<String>, skipped: usize, full: bool },
     Stars { who: String, result: Result<Vec<RepoInfo>, String> },
 }
 
@@ -172,10 +187,12 @@ pub struct App {
     entry_frame: Cell<RECT>,
     /// Launch refresh in progress: a star sync is running and a full update check follows it.
     startup_chain: Cell<bool>,
+    filter_frame: Cell<RECT>,
+    filter_kind: RefCell<String>,
 }
 
 fn null_ctl() -> Ctl {
-    Ctl { label: null_mut(), entry: null_mut(), list: null_mut(), header: null_mut(), status: null_mut(), tip: null_mut(), last_sync: null_mut() }
+    Ctl { label: null_mut(), entry: null_mut(), flabel: null_mut(), filter: null_mut(), fcount: null_mut(), list: null_mut(), header: null_mut(), status: null_mut(), tip: null_mut(), last_sync: null_mut() }
 }
 
 fn data_file() -> PathBuf {
@@ -278,6 +295,8 @@ impl App {
             pencil_row: Cell::new(-1),
             entry_frame: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
             startup_chain: Cell::new(false),
+            filter_frame: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            filter_kind: RefCell::new("all".to_string()),
         }
     }
 
@@ -325,11 +344,55 @@ impl App {
             let (mut ww, mut wh) = (rc.right - rc.left, rc.bottom - rc.top);
             ww = ww.min(sw - 40);
             wh = wh.min(sh - 80);
-            SetWindowPos(hwnd, null_mut(), ((sw - ww) / 2).max(0), ((sh - wh) / 3).max(0), ww, wh, SWP_NOZORDER);
-            ShowWindow(hwnd, SW_SHOWNORMAL);
+            let (mut px, mut py) = (((sw - ww) / 2).max(0), ((sh - wh) / 3).max(0));
+            let mut maximize = false;
+            let saved = self.data.borrow().settings.window;
+            if let Some(win) = saved {
+                // Last size / position / maximized state; a monitor that is gone drops the position.
+                let (mw, mh) = self.min_track();
+                let (fx, fy, fw, fh) = fit_window(&win, &monitor_areas(), mw, mh, dpi as f64 / 96.0);
+                ww = fw;
+                wh = fh;
+                if let (Some(x), Some(y)) = (fx, fy) {
+                    px = x;
+                    py = y;
+                }
+                maximize = win.maximized;
+            }
+            SetWindowPos(hwnd, null_mut(), px, py, ww, wh, SWP_NOZORDER);
+            ShowWindow(hwnd, if maximize { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
             UpdateWindow(hwnd);
             PostMessageW(hwnd, WM_STARTUP, 0, 0);
             true
+        }
+    }
+
+    /// Remember size, position and maximized state for the next start (called when the window closes).
+    fn save_window_state(&self) {
+        unsafe {
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(self.hwnd.get(), &mut wp) == 0 {
+                return;
+            }
+            // rcNormalPosition is in work-area coordinates (the taskbar shifts the origin of the
+            // primary monitor); convert to screen coordinates.
+            let mut wa: RECT = std::mem::zeroed();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut std::ffi::c_void, 0);
+            let r = wp.rcNormalPosition;
+            let maximized = wp.showCmd == SW_SHOWMAXIMIZED as u32 || (wp.showCmd == SW_SHOWMINIMIZED as u32 && wp.flags & WPF_RESTORETOMAXIMIZED != 0);
+            let scale = self.dpi.get() as f64 / 96.0;
+            let ws = WindowState {
+                x: r.left + wa.left,
+                y: r.top + wa.top,
+                w: ((r.right - r.left) as f64 / scale).round() as i32,
+                h: ((r.bottom - r.top) as f64 / scale).round() as i32,
+                maximized,
+            };
+            if ws.w >= 100 && ws.h >= 100 && ws.x.abs() <= 100_000 && ws.y.abs() <= 100_000 {
+                self.data.borrow_mut().settings.window = Some(ws);
+                self.persist();
+            }
         }
     }
 
@@ -346,6 +409,11 @@ impl App {
                 return false;
             }
             if msg.hwnd == main || IsChild(main, msg.hwnd) != 0 {
+                if msg.message == WM_KEYDOWN && msg.wParam == 'F' as usize && GetKeyState(VK_CONTROL as i32) < 0 {
+                    SetFocus(ctl.filter);
+                    SendMessageW(ctl.filter, EM_SETSEL, 0, -1);
+                    return true;
+                }
                 return IsDialogMessageW(main, msg) != 0;
             }
             false
@@ -362,8 +430,11 @@ impl App {
             let mk = |class: &str, text: &str, style: u32, ex: u32, id: i32| -> HWND {
                 CreateWindowExW(ex, w(class).as_ptr(), w(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, hwnd, id as usize as HMENU, hi, null())
             };
-            let label = mk("STATIC", "GitHub project (URL or owner/repo):", SS_LEFT as u32 | SS_CENTERIMAGE as u32, 0, ID_LABEL);
+            let label = mk("STATIC", "Project (repo URL or owner/repo):", SS_LEFT as u32 | SS_CENTERIMAGE as u32, 0, ID_LABEL);
             let entry = mk("EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_ENTRY);
+            let flabel = mk("STATIC", "Filter:", SS_LEFT as u32 | SS_CENTERIMAGE as u32, 0, ID_FLABEL);
+            let filter = mk("EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_FILTER);
+            let fcount = mk("STATIC", "", 0x2u32 /* SS_RIGHT */ | SS_CENTERIMAGE as u32, 0, ID_FCOUNT);
             for (id, glyph, text) in BUTTONS {
                 let _ = glyph;
                 mk("BUTTON", text, WS_TABSTOP | BS_OWNERDRAW as u32, 0, id);
@@ -381,7 +452,7 @@ impl App {
             );
             SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP) as isize);
             let header = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-            self.ctl.set(Ctl { label, entry, list, header, status, tip, last_sync });
+            self.ctl.set(Ctl { label, entry, flabel, filter, fcount, list, header, status, tip, last_sync });
             for (i, (_, title)) in COLS.iter().enumerate() {
                 let mut text = w(title);
                 let mut col: LVCOLUMNW = std::mem::zeroed();
@@ -392,6 +463,7 @@ impl App {
                 SendMessageW(list, LVM_INSERTCOLUMNW, i, &col as *const LVCOLUMNW as isize);
             }
             SendMessageW(entry, EM_SETLIMIT, 300, 0);
+            SendMessageW(filter, EM_SETLIMIT, 100, 0);
             // hover pencil (rename): a small owner-drawn button that floats over the list
             let pencil = mk("BUTTON", "", BS_OWNERDRAW as u32 | WS_CLIPSIBLINGS, 0, ID_PENCIL);
             ShowWindow(pencil, SW_HIDE);
@@ -431,7 +503,7 @@ impl App {
     fn apply_fonts(&self) {
         unsafe {
             let (f, c) = (self.fonts.get(), self.ctl.get());
-            for h in [c.label, c.entry, c.list, c.status, c.last_sync] {
+            for h in [c.label, c.entry, c.flabel, c.filter, c.fcount, c.list, c.status, c.last_sync] {
                 SendMessageW(h, WM_SETFONT, f.ui as usize, 1);
             }
             // The list view hands its font to the header; set the bold one afterwards.
@@ -509,7 +581,7 @@ impl App {
         self.s(12 + 16 + 6 + 12) + self.text_width(hdc, text)
     }
 
-    fn text_width(&self, hdc: HDC, text: &str) -> i32 {
+    pub fn text_width(&self, hdc: HDC, text: &str) -> i32 {
         unsafe {
             let old = SelectObject(hdc, self.fonts.get().ui as HGDIOBJ);
             let t = w(text);
@@ -549,13 +621,17 @@ impl App {
             let (cw, ch) = (rc.right, rc.bottom);
             let (m, gap, row_h, btn_h) = (self.s(10), self.s(8), self.s(28), self.s(30));
             let hdc = GetDC(hwnd);
-            let label_w = self.text_width(hdc, "GitHub project (URL or owner/repo):") + self.s(4);
+            let label_w = self.text_width(hdc, "Project (repo URL or owner/repo):") + self.s(4);
             let add_w = self.button_width(hdc, "Add project");
             // room for the widest "Last sync: Nov 25, 2026, 3:05 PM" whatever the current text is
             let sync_w = self.text_width(hdc, "Last sync: May 00, 0000, 00:00 PM") + self.s(8);
+            let flabel_w = self.text_width(hdc, "Filter:") + self.s(4);
+            let kind_w = self.button_width(hdc, "Show: Updates available");
+            let clear_w = self.button_width(hdc, "Clear");
+            let count_w = self.text_width(hdc, "0000 of 0000") + self.s(8);
             ReleaseDC(hwnd, hdc);
             // One batched move for every control: a single repaint pass instead of one per control.
-            let mut batch = BeginDeferWindowPos(16);
+            let mut batch = BeginDeferWindowPos(32);
             let mut mv = |h: HWND, x: i32, y: i32, w: i32, hh: i32| {
                 if !batch.is_null() {
                     batch = DeferWindowPos(batch, h, null_mut(), x, y, w.max(1), hh.max(1), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -583,8 +659,20 @@ impl App {
                 mv(GetDlgItem(hwnd, id), x, y2, bw, btn_h);
                 x -= gap;
             }
+            // second row: search box, status filter, clear, "n of m"
+            let y3 = y2 + btn_h + self.s(6);
+            mv(c.flabel, m, y3, flabel_w, row_h);
+            let mut x = cw - m - count_w;
+            mv(c.fcount, x, y3, count_w, row_h);
+            x -= gap + clear_w;
+            mv(GetDlgItem(hwnd, ID_FCLEAR), x, y3, clear_w, row_h);
+            x -= gap + kind_w;
+            mv(GetDlgItem(hwnd, ID_FKIND), x, y3, kind_w, row_h);
+            let ff = RECT { left: m + flabel_w + gap, top: y3, right: (x - gap).max(m + flabel_w + gap + self.s(40)), bottom: y3 + row_h };
+            self.filter_frame.set(ff);
+            mv(c.filter, ff.left + self.s(8), ff.top + (row_h - th) / 2, ff.right - ff.left - 2 * self.s(8), th);
             let status_h = self.s(28);
-            let top = y2 + btn_h + self.s(8);
+            let top = y3 + row_h + self.s(8);
             mv(c.list, m, top, cw - 2 * m, ch - top - status_h - self.s(2));
             let tsz = self.s(28);
             mv(GetDlgItem(hwnd, ID_THEME), cw - m - tsz, ch - status_h + (status_h - tsz) / 2, tsz, tsz);
@@ -595,7 +683,7 @@ impl App {
             }
             // The rounded repo frame is painted by this window, so the old frame (a different width)
             // must be erased explicitly or stale white pieces stay behind while resizing.
-            let strip = RECT { left: 0, top: 0, right: cw, bottom: y2 + btn_h + self.s(4) };
+            let strip = RECT { left: 0, top: 0, right: cw, bottom: y3 + row_h + self.s(4) };
             RedrawWindow(hwnd, &strip, null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             // A STATIC with an ellipsis only repaints the newly exposed part when it grows, which
             // garbles the text; repaint the whole control (and its background) every time.
@@ -695,6 +783,55 @@ impl App {
         self.view.borrow_mut().clear();
     }
 
+    /// What is typed in the search box.
+    fn filter_query(&self) -> String {
+        unsafe {
+            let e = self.ctl.get().filter;
+            let n = GetWindowTextLengthW(e) as usize;
+            let mut buf = vec![0u16; n + 2];
+            GetWindowTextW(e, buf.as_mut_ptr(), buf.len() as i32);
+            from_wide_buf(&buf)
+        }
+    }
+
+    fn filter_active(&self) -> bool {
+        !self.filter_query().trim().is_empty() || *self.filter_kind.borrow() != "all"
+    }
+
+    fn set_kind(&self, kind: &str) {
+        *self.filter_kind.borrow_mut() = kind.to_string();
+        unsafe { InvalidateRect(GetDlgItem(self.hwnd.get(), ID_FKIND), null(), 1) };
+        self.render();
+    }
+
+    fn clear_filter(&self) {
+        unsafe {
+            SetWindowTextW(self.ctl.get().filter, w("").as_ptr());
+            KillTimer(self.hwnd.get(), TIMER_FILTER);
+            InvalidateRect(GetDlgItem(self.hwnd.get(), ID_FKIND), null(), 1);
+        }
+        *self.filter_kind.borrow_mut() = "all".to_string();
+        self.render();
+    }
+
+    fn kind_menu(&self) {
+        unsafe {
+            let menu = CreatePopupMenu();
+            let cur = self.filter_kind.borrow().clone();
+            for (i, (value, text)) in STATUS_FILTERS.iter().enumerate() {
+                AppendMenuW(menu, MF_STRING | if *value == cur { MF_CHECKED } else { 0 }, M_KIND as usize + i + 1, w(text).as_ptr());
+                if i == 0 {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                }
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            GetWindowRect(GetDlgItem(self.hwnd.get(), ID_FKIND), &mut rc);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.bottom, 0, self.hwnd.get(), null());
+            DestroyMenu(menu);
+            self.run_menu_command(cmd as u32);
+        }
+    }
+
     pub fn render(&self) {
         unsafe {
             let c = self.ctl.get();
@@ -702,7 +839,13 @@ impl App {
             self.suppress.set(true);
             {
                 let data = self.data.borrow();
-                *self.view.borrow_mut() = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                let shown = filter_matches(&data.projects, &self.filter_query(), &self.filter_kind.borrow());
+                let order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                let count = shown.iter().filter(|&&b| b).count();
+                let total = data.projects.len();
+                let text = if count != total { format!("{} of {}", count, total) } else { format!("{} project{}", total, if total == 1 { "" } else { "s" }) };
+                SetWindowTextW(c.fcount, w(&text).as_ptr());
+                *self.view.borrow_mut() = order.into_iter().filter(|&i| shown[i]).collect();
             }
             SendMessageW(c.list, LVM_SETITEMCOUNT, self.view.borrow().len(), LVSICF_NOSCROLL as isize);
             let mut st: LVITEMW = std::mem::zeroed();
@@ -731,11 +874,12 @@ impl App {
             None => return String::new(),
         };
         match col {
-            0 => display_name(p),
-            1 => format!("{}/{}", p.owner, p.repo),
-            2 => release_label(p),
-            3 => published_label(p),
-            4 => status_text(p),
+            0 => star_name(p),
+            1 => repo_path(p),
+            2 => source_label(p),
+            3 => release_label(p),
+            4 => published_label(p),
+            5 => status_text(p),
             _ => checked_label(p),
         }
     }
@@ -881,30 +1025,45 @@ impl App {
             GetWindowTextW(e, buf.as_mut_ptr(), buf.len() as i32);
             from_wide_buf(&buf)
         };
-        let (owner, repo) = match parse_repo(&text) {
+        let pref = match parse_project_ref(&text) {
             Some(x) => x,
             None => {
-                message_box(hwnd, "Enter a GitHub URL such as\nhttps://github.com/owner/repo\nor just owner/repo.", MB_OK | MB_ICONERROR);
+                message_box(
+                    hwnd,
+                    "Enter a project URL such as\nhttps://github.com/owner/repo,\nhttps://codeberg.org/owner/repo or https://gitlab.com/group/project\n(any GitLab, Gitea or Forgejo server works), or just owner/repo for GitHub.",
+                    MB_OK | MB_ICONERROR,
+                );
                 return;
             }
         };
-        let key = format!("{}/{}", owner, repo).to_lowercase();
-        if self.data.borrow().projects.iter().any(|p| project_key(p) == key) {
-            message_box(hwnd, &format!("{}/{} is already in the list.", owner, repo), MB_OK | MB_ICONINFORMATION);
+        let (owner, repo) = split_path(&pref.segs);
+        let shown = if pref.host.is_empty() { format!("{}/{}", owner, repo) } else { format!("{}/{}/{}", host_label(&pref.host), owner, repo) };
+        if self.data.borrow().projects.iter().any(|p| project_key(p) == shown.to_lowercase()) {
+            message_box(hwnd, &format!("{} is already in the list.", shown), MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if self.data.borrow().projects.len() >= MAX_PROJECTS {
+            message_box(hwnd, &format!("The list is full ({} projects).", MAX_PROJECTS), MB_OK | MB_ICONINFORMATION);
             return;
         }
         let token = self.token();
-        self.set_busy(true, Some(&format!("Adding {}/{} ...", owner, repo)));
+        self.set_busy(true, Some(&format!("Adding {} ...", shown)));
         let net = self.net.clone();
         let target = hwnd as usize;
         std::thread::spawn(move || {
+            if !pref.host.is_empty() {
+                // another host: public repositories only, official releases only
+                let result = resolve_project(&*net, &pref.host, pref.kind.as_deref(), &pref.segs, true).map_err(|e| e.to_string());
+                post_job(target, Job::Added(result.map(|(info, latest)| (info, Some(latest)))));
+                return;
+            }
             let result = (|| {
                 let latest = get_latest(&*net, &owner, &repo, &token, true).map_err(|e| e.to_string());
                 let info = match fetch_repo_info(&*net, &owner, &repo, &token) {
                     Ok(i) => i,
                     Err(GitHubError::NotFound(m)) => return Err(m),
                     // API unavailable (e.g. rate-limited): the release feed is enough.
-                    Err(_) => RepoInfo { owner: owner.clone(), repo: repo.clone(), title: repo.clone(), description: String::new(), html_url: format!("https://github.com/{}/{}", owner, repo) },
+                    Err(_) => RepoInfo { owner: owner.clone(), repo: repo.clone(), title: repo.clone(), description: String::new(), html_url: format!("https://github.com/{}/{}", owner, repo), host: None, kind: None },
                 };
                 Ok((info, latest?))
             })();
@@ -916,21 +1075,22 @@ impl App {
         self.check_projects(None);
     }
 
-    /// Check every project, or only those whose key is in `only`.
-    fn check_projects(&self, only: Option<&[String]>) {
+    /// Check every project, or only those whose key is in `only` (selected rows, newly synced stars).
+    fn check_projects(&self, only: Option<Vec<String>>) {
         if self.busy.get() {
             return;
         }
-        let snapshot: Vec<(String, String, bool)> = self
+        let only_selected = only.is_some();
+        let snapshot: Vec<(String, Option<String>, String, String, bool, String)> = self
             .data
             .borrow()
             .projects
             .iter()
-            .filter(|p| only.map_or(true, |keys| keys.contains(&project_key(p))))
-            .map(|p| (p.owner.clone(), p.repo.clone(), p.include_prereleases))
+            .filter(|p| only.as_ref().map_or(true, |k| k.contains(&project_key(p))))
+            .map(|p| (p.host.clone().unwrap_or_default(), p.kind.clone(), p.owner.clone(), p.repo.clone(), p.include_prereleases, project_key(p)))
             .collect();
         if snapshot.is_empty() {
-            self.set_status("Nothing to check - add a project first.");
+            self.set_status(if only_selected { "Select one or more projects first." } else { "Nothing to check - add a project first." });
             return;
         }
         let full = only.is_none();
@@ -940,18 +1100,21 @@ impl App {
         let target = self.hwnd.get() as usize;
         std::thread::spawn(move || {
             let mut results = Vec::new();
-            for (owner, repo, inc) in snapshot {
-                let key = format!("{}/{}", owner, repo).to_lowercase();
-                match get_latest(&*net, &owner, &repo, &token, inc) {
+            let mut limit = None;
+            let total = snapshot.len();
+            for (host, kind, owner, repo, inc, key) in snapshot {
+                match fetch_latest_for(&*net, &host, kind.as_deref(), &owner, &repo, &token, inc) {
                     Ok(r) => results.push((key, r, None)),
                     Err(GitHubError::RateLimit(m)) => {
-                        results.push((key, None, Some(m)));
+                        limit = Some(m); // a limit for the whole run, not an error of this project
                         break; // no point continuing
                     }
                     Err(e) => results.push((key, None, Some(e.to_string()))),
                 }
             }
-            post_job(target, Job::Checked { results, rate: net.rate_remaining(), full });
+            let skipped = total - results.len();
+            let full = full && limit.is_none();
+            post_job(target, Job::Checked { results, rate: net.rate_remaining(), limit, skipped, full });
         });
     }
 
@@ -1043,7 +1206,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         self.set_status(&(msg + "."));
         if !added_keys.is_empty() && !self.startup_chain.get() {
             // fetch the current release of the new ones right away (it becomes their "seen" baseline)
-            self.check_projects(Some(&added_keys));
+            self.check_projects(Some(added_keys));
         }
     }
 
@@ -1077,7 +1240,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             }
             Job::Added(Ok((info, latest))) => {
                 let mut p = Project {
-                    owner: info.owner, repo: info.repo, title: info.title, description: info.description, html_url: info.html_url,
+                    owner: info.owner, repo: info.repo, host: info.host, kind: info.kind, title: info.title, description: info.description, html_url: info.html_url,
                     include_prereleases: true, // "whatever is newest", as on the Releases page
                     fmt: Some(2),
                     // Baseline: the release that exists now counts as already seen.
@@ -1088,6 +1251,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     error: None,
                     custom_name: None,
                     starred: false,
+                    favorite: false,
                 };
                 // keep the same cleaning as imports (long titles etc.)
                 if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {
@@ -1104,10 +1268,14 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 self.data.borrow_mut().projects.push(p);
                 self.persist();
                 unsafe { SetWindowTextW(self.ctl.get().entry, w("").as_ptr()) };
-                self.render();
+                if self.filter_active() {
+                    self.clear_filter(); // a filtered-out new project would look like it was not added
+                } else {
+                    self.render();
+                }
                 self.set_status(&msg);
             }
-            Job::Checked { results, rate, full } => {
+            Job::Checked { results, rate, limit, skipped, full } => {
                 if full {
                     self.mark_synced();
                 }
@@ -1126,6 +1294,11 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 }
                 self.persist();
                 self.render();
+                if let Some(m) = limit {
+                    // unchecked projects keep their previous state
+                    self.set_status(&format!("{} {} project(s) not checked.", m, skipped));
+                    return;
+                }
                 let updates = self.data.borrow().projects.iter().filter(|p| has_update(p)).count();
                 let mut msg = format!("Checked {} project(s): {} update(s) available", results.len(), updates);
                 if errors > 0 {
@@ -1172,16 +1345,32 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         match self.first_selected() {
             None => self.set_status("Select a project first."),
             Some(p) => {
-                let fallback = format!("https://github.com/{}/{}/releases", p.owner, p.repo);
-                shell_open(&safe_github_url(p.latest.as_ref().map(|l| l.url.as_str()), &fallback));
+                shell_open(&safe_url(p.latest.as_ref().map(|l| l.url.as_str()), &project_base(&p), &release_page(&p)));
             }
         }
     }
 
     fn open_repo(&self) {
         if let Some(p) = self.first_selected() {
-            shell_open(&safe_github_url(Some(&p.html_url), &format!("https://github.com/{}/{}", p.owner, p.repo)));
+            shell_open(&safe_url(Some(&p.html_url), &project_base(&p), &repo_page(&p)));
         }
+    }
+
+    fn toggle_favorite(&self) {
+        if self.selected_keys().is_empty() {
+            self.set_status("Select one or more projects first.");
+            return;
+        }
+        let (add, n) = self.with_selected(|sel| {
+            let add = !sel.iter().all(|p| p.favorite);
+            for p in sel.iter_mut() {
+                p.favorite = add;
+            }
+            (add, sel.len())
+        });
+        self.persist();
+        self.render();
+        self.set_status(&format!("{} {} project(s) {} favorites.", if add { "Added" } else { "Removed" }, n, if add { "to" } else { "from" }));
     }
 
     fn toggle_prerelease(&self) {
@@ -1338,7 +1527,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
 
     fn popup_menu(&self, x: i32, y: i32) {
         unsafe {
-            let sel = self.with_selected(|s| s.iter().map(|p| (p.include_prereleases, p.custom_name.is_some())).collect::<Vec<_>>());
+            let sel = self.with_selected(|s| s.iter().map(|p| (p.include_prereleases, p.custom_name.is_some(), p.favorite)).collect::<Vec<_>>());
             if sel.is_empty() {
                 return;
             }
@@ -1348,7 +1537,10 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             };
             add(M_OPEN, "Open release page", 0);
             add(M_REPO, "Open repository", 0);
+            add(M_CHECKSEL, "Check selected", 0);
             add(M_SEEN, "Mark as seen", 0);
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            add(M_FAV, if sel.iter().all(|s| s.2) { "Remove from favorites" } else { "Add to favorites" }, 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_RENAME, "Rename...\tF2", if sel.len() == 1 { 0 } else { MF_GRAYED });
             add(M_RESET, "Reset name", if sel.iter().any(|s| s.1) { 0 } else { MF_GRAYED });
@@ -1366,10 +1558,13 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             M_OPEN => self.open_release(),
             M_REPO => self.open_repo(),
             M_SEEN => self.mark_seen(),
+            M_CHECKSEL => self.check_projects(Some(self.selected_keys())),
+            M_FAV => self.toggle_favorite(),
             M_RENAME => self.rename_selected(),
             M_RESET => self.reset_names(),
             M_PRE => self.toggle_prerelease(),
             M_REMOVE => self.remove_selected(),
+            n if n > M_KIND && (n - M_KIND) as usize <= STATUS_FILTERS.len() => self.set_kind(STATUS_FILTERS[(n - M_KIND - 1) as usize].0),
             M_COPY => {
                 copy_to_clipboard(self.hwnd.get(), &self.status_text.borrow());
             }
@@ -1398,6 +1593,13 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         let (_, glyph, text) = match BUTTONS.iter().find(|b| b.0 == id) {
             Some(b) => *b,
             None => return,
+        };
+        let kind_text;
+        let text: &str = if id == ID_FKIND {
+            kind_text = format!("Show: {}", status_filter_text(&self.filter_kind.borrow()));
+            &kind_text
+        } else {
+            text
         };
         let glyph = if id == ID_THEME { if self.dark.get() { G_SUN } else { G_MOON } } else { glyph };
         let disabled = dis.itemState & ODS_DISABLED != 0;
@@ -1808,6 +2010,18 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.remove_selected();
                 } else if k.wVKey == VK_F2 {
                     self.rename_selected();
+                } else if k.wVKey == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                    // Ctrl+A: select every listed project (a filter limits it); -1 = all items
+                    let mut st: LVITEMW = std::mem::zeroed();
+                    st.stateMask = LVIS_SELECTED;
+                    st.state = LVIS_SELECTED;
+                    SendMessageW(c.list, LVM_SETITEMSTATE, usize::MAX, &st as *const LVITEMW as isize);
+                } else if k.wVKey == 0x41 /* A */ && GetKeyState(VK_CONTROL as i32) < 0 {
+                    // Ctrl+A: select every listed row (the list view does not do this by itself)
+                    let mut st: LVITEMW = std::mem::zeroed();
+                    st.stateMask = LVIS_SELECTED;
+                    st.state = LVIS_SELECTED;
+                    SendMessageW(c.list, LVM_SETITEMSTATE, usize::MAX, &st as *const LVITEMW as isize);
                 }
                 0
             }
@@ -1815,10 +2029,17 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 let di = &*(nm as *const NMLVDISPINFOW);
                 let edit = SendMessageW(c.list, LVM_GETEDITCONTROL, 0, 0) as HWND;
                 if !edit.is_null() {
+                    // The cell shows a star for favorites; the box must hold the plain name.
+                    let raw = {
+                        let (data, view) = (self.data.borrow(), self.view.borrow());
+                        view.get(di.item.iItem as usize).and_then(|&i| data.projects.get(i)).map(display_name)
+                    };
+                    if let Some(raw) = raw {
+                        SetWindowTextW(edit, w(&raw).as_ptr());
+                    }
                     SendMessageW(edit, EM_SETLIMIT, MAX_CUSTOM_NAME * 2, 0);
                     SendMessageW(edit, EM_SETSEL, 0, -1);
                 }
-                let _ = di;
                 0
             }
             LVN_ENDLABELEDIT => {
@@ -1852,6 +2073,21 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 if notify == EN_SETFOCUS as u32 || notify == EN_KILLFOCUS as u32 {
                     let fr = self.entry_frame.get();
                     InvalidateRect(self.hwnd.get(), &fr, 1);
+                }
+            }
+            ID_FILTER => {
+                if notify == EN_CHANGE as u32 {
+                    SetTimer(self.hwnd.get(), TIMER_FILTER, 150, None); // re-list shortly after the last keystroke
+                } else if notify == EN_SETFOCUS as u32 || notify == EN_KILLFOCUS as u32 {
+                    let fr = self.filter_frame.get();
+                    InvalidateRect(self.hwnd.get(), &fr, 1);
+                }
+            }
+            ID_FKIND => self.kind_menu(),
+            ID_FCLEAR => self.clear_filter(),
+            2 /* IDCANCEL: Esc */ => {
+                if GetFocus() == self.ctl.get().filter {
+                    self.clear_filter();
                 }
             }
             ID_EXPORT => self.export_json(),
@@ -1902,7 +2138,9 @@ fn post_job(target: usize, job: Job) {
     }
 }
 
-const BUTTONS: [(i32, u16, &str); 10] = [
+const BUTTONS: [(i32, u16, &str); 12] = [
+    (ID_FKIND, G_FILTER, ""),
+    (ID_FCLEAR, G_CLEAR, "Clear"),
     (ID_ADD, G_PLUS, "Add project"),
     (ID_CHECK, G_REFRESH, "Check for updates"),
     (ID_SEEN, G_EYE, "Mark as seen"),
@@ -1997,34 +2235,38 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             FillRect(wp as HDC, &rc, app.brushes.get().bg);
-            let fr = app.entry_frame.get();
-            if fr.right > fr.left {
-                let p = app.pal();
-                let focused = GetFocus() == app.ctl.get().entry;
-                let fill = CreateSolidBrush(p.field);
-                let pen = CreatePen(PS_SOLID, 1, if focused { p.sel_bg } else { p.border });
-                let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
-                let e = app.s(8);
-                RoundRect(wp as HDC, fr.left, fr.top, fr.right, fr.bottom, e, e);
-                SelectObject(wp as HDC, ob);
-                SelectObject(wp as HDC, op);
-                DeleteObject(fill as HGDIOBJ);
-                DeleteObject(pen as HGDIOBJ);
+            let c = app.ctl.get();
+            for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
+                if fr.right > fr.left {
+                    let p = app.pal();
+                    let focused = GetFocus() == edit;
+                    let fill = CreateSolidBrush(p.field);
+                    let pen = CreatePen(PS_SOLID, 1, if focused { p.sel_bg } else { p.border });
+                    let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
+                    let e = app.s(8);
+                    RoundRect(wp as HDC, fr.left, fr.top, fr.right, fr.bottom, e, e);
+                    SelectObject(wp as HDC, ob);
+                    SelectObject(wp as HDC, op);
+                    DeleteObject(fill as HGDIOBJ);
+                    DeleteObject(pen as HGDIOBJ);
+                }
             }
             1
         }
         WM_LBUTTONDOWN => {
             // a click in the frame but outside the edit still focuses the edit
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            let fr = app.entry_frame.get();
-            if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
-                SetFocus(app.ctl.get().entry);
+            let c = app.ctl.get();
+            for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
+                if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
+                    SetFocus(edit);
+                }
             }
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let p = app.pal();
-            SetTextColor(wp as HDC, p.fg);
+            SetTextColor(wp as HDC, if lp as HWND == app.ctl.get().fcount { p.sub_fg } else { p.fg });
             SetBkColor(wp as HDC, p.bg);
             app.brushes.get().bg as LRESULT
         }
@@ -2083,6 +2325,11 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             app.apply_columns();
             0
         }
+        WM_TIMER if wp == TIMER_FILTER => {
+            KillTimer(hwnd, TIMER_FILTER);
+            app.render();
+            0
+        }
         WM_TIMER if wp == TIMER_PENCIL => {
             app.pencil_tick();
             0
@@ -2102,6 +2349,7 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             0
         }
         WM_CLOSE => {
+            app.save_window_state();
             DestroyWindow(hwnd);
             0
         }
@@ -2111,6 +2359,30 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+unsafe extern "system" fn monitor_cb(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lp: LPARAM) -> i32 {
+    let out = &mut *(lp as *mut Vec<(i32, i32, i32, i32)>);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(hmon, &mut mi) != 0 {
+        let r = mi.rcWork;
+        if mi.dwFlags & MONITORINFOF_PRIMARY != 0 {
+            out.insert(0, (r.left, r.top, r.right, r.bottom));
+        } else {
+            out.push((r.left, r.top, r.right, r.bottom));
+        }
+    }
+    1
+}
+
+/// Work areas of all monitors (left, top, right, bottom); the primary monitor comes first.
+fn monitor_areas() -> Vec<(i32, i32, i32, i32)> {
+    let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(null_mut(), null(), Some(monitor_cb), &mut v as *mut Vec<(i32, i32, i32, i32)> as LPARAM);
+    }
+    v
 }
 
 /// Subclass of the list view: tells the app where the mouse is (hover pencil) and hides the pencil
