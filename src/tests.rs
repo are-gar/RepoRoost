@@ -208,9 +208,9 @@ fn import_merge_export() {
     assert!(parse_import(&json!("x")).is_none());
     assert_eq!(parse_import(&json!(["x/y", "z/w"])).unwrap().0.len(), 2);
     // the cap
-    let many: Vec<Value> = (0..600).map(|i| json!(format!("o/r{}", i))).collect();
+    let many: Vec<Value> = (0..MAX_PROJECTS + 100).map(|i| json!(format!("o/r{}", i))).collect();
     let (l, s) = parse_import(&Value::Array(many)).unwrap();
-    assert_eq!((l.len(), s), (500, 100));
+    assert_eq!((l.len(), s), (MAX_PROJECTS, 100));
     // merge never overwrites an existing repo (so custom names of new files are not applied to existing entries)
     let mut mine = vec![proj("a", "one")];
     let mut theirs = proj("A", "One");
@@ -311,4 +311,93 @@ fn rename_rules() {
     assert_eq!(apply_rename(&mut p, "repo"), Some("Name reset to repo.".into()));
     assert_eq!(p.custom_name, None);
     assert_eq!(apply_rename(&mut p, ""), None);
+}
+
+#[test]
+fn clean_user_cases() {
+    assert_eq!(clean_user(" octocat "), Some("octocat".into()));
+    assert_eq!(clean_user("@octo-cat"), Some("octo-cat".into()));
+    assert_eq!(clean_user("https://github.com/octocat/"), Some("octocat".into()));
+    assert_eq!(clean_user(""), None);
+    assert_eq!(clean_user("-bad"), None);
+    assert_eq!(clean_user("a/b"), None);
+    assert_eq!(clean_user(&"x".repeat(40)), None);
+}
+
+fn star(full: &str) -> Value {
+    let name = full.split('/').nth(1).unwrap();
+    json!({"full_name": full, "name": name, "description": "d", "html_url": format!("https://github.com/{}", full)})
+}
+
+#[test]
+fn fetch_starred_pages_and_errors() {
+    let page1: Vec<Value> = (0..100).map(|i| star(&format!("o/r{}", i))).collect();
+    let net = MockNet::new(Err(GitHubError::not_found()))
+        .on("/users/me/starred?per_page=100&page=1", Ok(Value::Array(page1)))
+        .on("/users/me/starred?per_page=100&page=2", Ok(json!([star("x/last"), {"full_name": "bad name/!"}])));
+    let r = fetch_starred(&net, "me", "").unwrap();
+    assert_eq!(r.len(), 101);
+    assert_eq!((r[100].owner.as_str(), r[100].repo.as_str()), ("x", "last"));
+    assert_eq!(net.calls.borrow().len(), 2);
+    // blank user = the token's owner
+    let net = MockNet::new(Err(GitHubError::not_found())).on("/user/starred", Ok(json!([star("a/b")])));
+    assert_eq!(fetch_starred(&net, "", "t").unwrap().len(), 1);
+    // unknown user
+    let net = MockNet::new(Err(GitHubError::not_found()));
+    assert!(matches!(fetch_starred(&net, "nobody", ""), Err(GitHubError::NotFound(m)) if m.contains("nobody")));
+}
+
+#[test]
+fn star_sync_plan() {
+    let info = |o: &str, r: &str| RepoInfo { owner: o.into(), repo: r.into(), title: r.into(), description: String::new(), html_url: String::new() };
+    let mut manual = proj("keep", "manual"); // added by hand, not starred any more: never removed
+    manual.starred = false;
+    let mut gone = proj("old", "star");
+    gone.starred = true;
+    let mut still = proj("Still", "Starred");
+    still.starred = true;
+    let existing = vec![manual, gone, still];
+    let plan = plan_star_sync(&existing, &[info("still", "starred"), info("new", "one"), info("NEW", "ONE")]);
+    assert_eq!(plan.present, 2); // "still/starred" and the duplicate "NEW/ONE"
+    assert_eq!(plan.unstarred, vec!["old/star".to_string()]);
+    assert_eq!(plan.new.len(), 1);
+    let p = &plan.new[0];
+    assert!(p.starred && p.seen_id.is_none() && p.fmt.is_none());
+    assert_eq!(p.html_url, "https://github.com/new/one"); // empty url falls back
+    // the flag survives a save/load round trip, and is not written for normal projects
+    let d = Data { settings: Settings::default(), projects: vec![p.clone(), proj("a", "b")] };
+    let text = data_to_json(&d);
+    assert_eq!(text.matches("\"starred\"").count(), 1);
+    assert!(!text.contains("github_user"));
+    assert_eq!(parse_data(&text).unwrap().projects[0].starred, true);
+    // the cap
+    let full: Vec<Project> = (0..MAX_PROJECTS - 1).map(|i| proj("o", &format!("r{}", i))).collect();
+    let plan = plan_star_sync(&full, &[info("a", "1"), info("a", "2"), info("a", "3")]);
+    assert_eq!((plan.new.len(), plan.over_cap), (1, 2));
+}
+
+#[test]
+fn github_user_setting_roundtrip() {
+    let d = Data { settings: Settings { github_user: "octocat".into(), ..Settings::default() }, projects: vec![] };
+    assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.github_user, "octocat");
+    assert_eq!(parse_data(r#"{"settings": {"github_user": "bad/name"}}"#).unwrap().settings.github_user, "");
+}
+
+#[test]
+fn last_sync_setting_roundtrip_and_label() {
+    let d = Data { settings: Settings { last_sync: "2026-11-25T15:05:09".into(), ..Settings::default() }, projects: vec![] };
+    assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.last_sync, "2026-11-25T15:05:09");
+    assert_eq!(last_sync_label("2026-11-25T15:05:09"), "Last sync: Nov 25, 2026, 3:05 PM");
+    assert_eq!(last_sync_label("2026-01-04T09:30:00"), "Last sync: Jan 4, 2026, 9:30 AM");
+    assert_eq!(last_sync_label("2026-06-01T00:07:00"), "Last sync: Jun 1, 2026, 12:07 AM");
+    assert_eq!(last_sync_label("2026-06-01T12:00:00"), "Last sync: Jun 1, 2026, 12:00 PM");
+    assert_eq!(last_sync_label(""), "Last sync: never");
+    assert_eq!(last_sync_label("garbage"), "Last sync: never");
+}
+
+#[test]
+fn launch_refresh_defaults_on() {
+    assert!(Settings::default().check_on_launch);
+    assert!(parse_data(r#"{"settings": {}}"#).unwrap().settings.check_on_launch);
+    assert!(!parse_data(r#"{"settings": {"check_on_launch": false}}"#).unwrap().settings.check_on_launch);
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.1.0] - 2026-11-21
+- **Sync stars**: a new toolbar button that adds the repositories starred by a GitHub account. Enter the username in Settings, or leave it blank with a token to sync the token owner's stars. New projects get their current release as the "seen" baseline, so a sync does not flag them all as updates. Projects added by a sync that are later unstarred can be removed on the next sync; projects added by hand are never removed.
+- The list limit is raised from 500 to 2000 projects.
+- On launch the app now syncs stars (when a username or token is set) and then checks every project for updates. The Settings option is renamed "Sync stars and check for updates when the app starts" and is on by default.
+- The bottom bar shows the date and time of the last sync (e.g. "Nov 25, 2026, 3:05 PM") (a star sync or a full update check). It is saved in `projects.json`.
+
 ## [2.0.0] - 2026-11-19
 - Complete rewrite of [github-release-tracker](https://github.com/santosasarno-code/github-release-tracker) (Python / tkinter) in Rust with a native Win32 interface (no Python, no tkinter). Same features as the Python v1.1.1, same `projects.json` format.
 - A single small `.exe` that needs no runtime and no installer (the C runtime is linked in).

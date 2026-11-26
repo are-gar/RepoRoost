@@ -13,7 +13,9 @@ pub const APP_NAME: &str = "GitHub Release Tracker";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/santosasarno-code/github-release-tracker-rs";
 pub const NO_DESCRIPTION: &str = "No description, website, or topics provided.";
-pub const MAX_PROJECTS: usize = 500;
+pub const MAX_PROJECTS: usize = 2000;
+/// Pages of 100 read from the starred list (so at most 5000 stars).
+pub const MAX_STAR_PAGES: usize = 50;
 pub const MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_CUSTOM_NAME: usize = 80;
 pub const SORTABLE: [&str; 4] = ["name", "repo", "published", "status"];
@@ -89,6 +91,10 @@ pub struct Project {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_name: Option<String>,
+    /// Added by "Sync stars". Only these are offered for removal once they are unstarred;
+    /// projects added by hand are never touched by a sync.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,11 +104,17 @@ pub struct Settings {
     pub theme: String, // "light" | "dark" | ""
     pub sort_col: String,
     pub sort_asc: bool,
+    /// GitHub account whose starred repositories "Sync stars" reads. Blank + token = the token's owner.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub github_user: String,
+    /// Local time ("YYYY-MM-DDTHH:MM:SS") of the last finished star sync or full update check.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_sync: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), check_on_launch: false, theme: String::new(), sort_col: String::new(), sort_asc: true }
+        Settings { token: String::new(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new() }
     }
 }
 
@@ -421,6 +433,7 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
         last_checked: str_field(o.get("last_checked"), 40),
         error: if error.is_empty() { None } else { Some(error) },
         custom_name: if custom.is_empty() { None } else { Some(custom) },
+        starred: o.get("starred").map_or(false, truthy),
     })
 }
 
@@ -477,7 +490,7 @@ pub fn parse_data(text: &str) -> Option<Data> {
     let mut data = Data::default();
     if let Some(s) = obj.get("settings").and_then(|s| s.as_object()) {
         data.settings.token = str_field(s.get("token"), 200);
-        data.settings.check_on_launch = s.get("check_on_launch").map_or(false, truthy);
+        data.settings.check_on_launch = s.get("check_on_launch").map_or(true, truthy);
         data.settings.theme = match s.get("theme").and_then(|t| t.as_str()) {
             Some(t @ ("light" | "dark")) => t.to_string(),
             _ => String::new(),
@@ -487,9 +500,36 @@ pub fn parse_data(text: &str) -> Option<Data> {
             _ => String::new(),
         };
         data.settings.sort_asc = s.get("sort_asc") != Some(&Value::Bool(false));
+        data.settings.github_user = clean_user(&str_field(s.get("github_user"), 100)).unwrap_or_default();
+        data.settings.last_sync = str_field(s.get("last_sync"), 19);
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
     Some(data)
+}
+
+/// Text for the "last sync" label at the bottom of the window, e.g. "Last sync: Nov 25, 2026, 3:05 PM".
+/// `iso` is a local "YYYY-MM-DDTHH:MM:SS" time.
+pub fn last_sync_label(iso: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let num = |r: std::ops::Range<usize>| iso.get(r).and_then(|s| s.parse::<u32>().ok());
+    let b = iso.as_bytes();
+    let parts = if b.len() >= 16 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' {
+        num(0..4).zip(num(5..7)).zip(num(8..10)).zip(num(11..13)).zip(num(14..16))
+    } else {
+        None
+    };
+    match parts {
+        Some(((((y, mo), d), h), mi)) if (1..=12).contains(&mo) && h < 24 && mi < 60 => {
+            let (h12, ampm) = match h {
+                0 => (12, "AM"),
+                1..=11 => (h, "AM"),
+                12 => (12, "PM"),
+                _ => (h - 12, "PM"),
+            };
+            format!("Last sync: {} {}, {}, {}:{:02} {}", MONTHS[mo as usize - 1], d, y, h12, mi, ampm)
+        }
+        _ => "Last sync: never".to_string(),
+    }
 }
 
 pub fn data_to_json(data: &Data) -> String {
@@ -819,6 +859,95 @@ pub fn apply_rename(p: &mut Project, typed: &str) -> Option<String> {
     } else {
         Some(format!("Name reset to {}.", after))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Starred repositories ("Sync stars")
+// ---------------------------------------------------------------------------
+/// A GitHub username (`https://github.com/name` and `@name` are accepted too). None if invalid.
+pub fn clean_user(text: &str) -> Option<String> {
+    let mut t = text.trim();
+    for pre in ["https://", "http://", "www.", "github.com/", "@"] {
+        t = t.strip_prefix(pre).unwrap_or(t);
+    }
+    let t = t.trim_end_matches('/');
+    let ok = (1..=39).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !t.starts_with('-');
+    if ok { Some(t.to_string()) } else { None }
+}
+
+fn repo_info_from_api(r: &Value) -> Option<RepoInfo> {
+    let s = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (owner, repo) = s("full_name").split_once('/').map(|(a, b)| (a.to_string(), b.to_string()))?;
+    if !valid_name(&owner) || !valid_name(&repo) {
+        return None;
+    }
+    Some(RepoInfo {
+        title: if s("name").is_empty() { repo.clone() } else { s("name") },
+        description: s("description"),
+        html_url: safe_github_url(r.get("html_url").and_then(|v| v.as_str()), &format!("https://github.com/{}/{}", owner, repo)),
+        owner,
+        repo,
+    })
+}
+
+/// Every repository starred by `user` (or by the token's owner when `user` is blank), newest star first.
+pub fn fetch_starred(net: &dyn Net, user: &str, token: &str) -> Result<Vec<RepoInfo>, GitHubError> {
+    let base = if user.is_empty() { "/user/starred".to_string() } else { format!("/users/{}/starred", user) };
+    let mut out = Vec::new();
+    for page in 1..=MAX_STAR_PAGES {
+        let data = match net.api_get(&format!("{}?per_page=100&page={}", base, page), token) {
+            Err(GitHubError::NotFound(_)) if !user.is_empty() => return Err(GitHubError::NotFound(format!("GitHub user \"{}\" was not found.", user))),
+            r => r?,
+        };
+        let items = data.as_array().ok_or_else(|| GitHubError::Other("Unexpected response from GitHub.".into()))?;
+        out.extend(items.iter().filter_map(repo_info_from_api));
+        if items.len() < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// What a star sync would change.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StarSync {
+    /// Starred repositories that are not in the list yet (already capped to the free space).
+    pub new: Vec<Project>,
+    /// Keys of projects added by an earlier sync that are no longer starred.
+    pub unstarred: Vec<String>,
+    /// Starred repositories already in the list.
+    pub present: usize,
+    /// Starred repositories left out because the list would exceed MAX_PROJECTS.
+    pub over_cap: usize,
+}
+
+pub fn plan_star_sync(existing: &[Project], starred: &[RepoInfo]) -> StarSync {
+    let mut keys: std::collections::HashSet<String> = existing.iter().map(project_key).collect();
+    let starred_keys: std::collections::HashSet<String> = starred.iter().map(|r| format!("{}/{}", r.owner, r.repo).to_lowercase()).collect();
+    let mut plan = StarSync::default();
+    plan.unstarred = existing.iter().filter(|p| p.starred && !starred_keys.contains(&project_key(p))).map(project_key).collect();
+    // Removing unstarred ones is optional, so they still count against the cap.
+    let room = MAX_PROJECTS.saturating_sub(existing.len());
+    for r in starred {
+        if !keys.insert(format!("{}/{}", r.owner, r.repo).to_lowercase()) {
+            plan.present += 1;
+            continue;
+        }
+        if plan.new.len() >= room {
+            plan.over_cap += 1;
+            continue;
+        }
+        let raw = json!({
+            "owner": r.owner, "repo": r.repo, "title": r.title, "description": r.description,
+            "html_url": r.html_url, "include_prereleases": true, "starred": true,
+        });
+        // fmt and seen_id stay empty: the first check takes the current release as the baseline,
+        // so a fresh sync does not flag every repository as "Update available".
+        if let Some(p) = normalize_project(&raw) {
+            plan.new.push(p);
+        }
+    }
+    plan
 }
 
 #[cfg(test)]

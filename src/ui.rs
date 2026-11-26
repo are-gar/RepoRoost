@@ -36,6 +36,8 @@ pub const ID_LIST: i32 = 111;
 pub const ID_STATUS: i32 = 112;
 pub const ID_LABEL: i32 = 113;
 pub const ID_PENCIL: i32 = 114;
+pub const ID_STARS: i32 = 115;
+pub const ID_LASTSYNC: i32 = 116;
 const TIMER_PENCIL: usize = 77;
 const G_EDIT: u16 = 0xE70F;
 // popup menu ids
@@ -74,6 +76,7 @@ const G_IMPORT: u16 = 0xE896;
 const G_EXPORT: u16 = 0xE898;
 const G_MOON: u16 = 0xE708;
 const G_SUN: u16 = 0xE706;
+const G_STAR: u16 = 0xE734;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -121,6 +124,7 @@ struct Ctl {
     header: HWND,
     status: HWND,
     tip: HWND,
+    last_sync: HWND,
 }
 
 #[derive(Clone, Copy)]
@@ -138,7 +142,9 @@ struct Brushes {
 
 pub enum Job {
     Added(Result<(RepoInfo, Option<Release>), String>),
-    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64> },
+    /// `full`: every project was checked (counts as a sync).
+    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, full: bool },
+    Stars { who: String, result: Result<Vec<RepoInfo>, String> },
 }
 
 pub struct App {
@@ -164,10 +170,12 @@ pub struct App {
     pencil: Cell<HWND>,
     pencil_row: Cell<isize>,
     entry_frame: Cell<RECT>,
+    /// Launch refresh in progress: a star sync is running and a full update check follows it.
+    startup_chain: Cell<bool>,
 }
 
 fn null_ctl() -> Ctl {
-    Ctl { label: null_mut(), entry: null_mut(), list: null_mut(), header: null_mut(), status: null_mut(), tip: null_mut() }
+    Ctl { label: null_mut(), entry: null_mut(), list: null_mut(), header: null_mut(), status: null_mut(), tip: null_mut(), last_sync: null_mut() }
 }
 
 fn data_file() -> PathBuf {
@@ -269,6 +277,7 @@ impl App {
             pencil: Cell::new(null_mut()),
             pencil_row: Cell::new(-1),
             entry_frame: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            startup_chain: Cell::new(false),
         }
     }
 
@@ -365,13 +374,14 @@ impl App {
                 0, ID_LIST,
             );
             let status = mk("STATIC", "Add a project to get started.", SS_LEFT as u32 | SS_CENTERIMAGE as u32 | SS_NOTIFY as u32 | SS_ENDELLIPSIS as u32, 0, ID_STATUS);
+            let last_sync = mk("STATIC", "", 0x2 /* SS_RIGHT */ | SS_CENTERIMAGE as u32, 0, ID_LASTSYNC);
             let tip = CreateWindowExW(
                 WS_EX_TOPMOST, w("tooltips_class32").as_ptr(), null(), WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
                 CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, null_mut(), hi, null(),
             );
             SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP) as isize);
             let header = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-            self.ctl.set(Ctl { label, entry, list, header, status, tip });
+            self.ctl.set(Ctl { label, entry, list, header, status, tip, last_sync });
             for (i, (_, title)) in COLS.iter().enumerate() {
                 let mut text = w(title);
                 let mut col: LVCOLUMNW = std::mem::zeroed();
@@ -398,6 +408,7 @@ impl App {
             SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as isize);
             self.apply_fonts();
             self.apply_theme();
+            self.update_last_sync();
             self.update_headings();
             self.render();
             self.layout();
@@ -420,7 +431,7 @@ impl App {
     fn apply_fonts(&self) {
         unsafe {
             let (f, c) = (self.fonts.get(), self.ctl.get());
-            for h in [c.label, c.entry, c.list, c.status] {
+            for h in [c.label, c.entry, c.list, c.status, c.last_sync] {
                 SendMessageW(h, WM_SETFONT, f.ui as usize, 1);
             }
             // The list view hands its font to the header; set the bold one afterwards.
@@ -518,10 +529,10 @@ impl App {
                 self.button_width(hdc, text)
             };
             let left: Vec<(i32, i32)> = [ID_CHECK, ID_SEEN, ID_OPEN, ID_REMOVE].iter().map(|&i| (i, width(i))).collect();
-            let right: Vec<(i32, i32)> = [ID_SETTINGS, ID_EXPORT, ID_IMPORT].iter().map(|&i| (i, width(i))).collect();
+            let right: Vec<(i32, i32)> = [ID_SETTINGS, ID_EXPORT, ID_IMPORT, ID_STARS].iter().map(|&i| (i, width(i))).collect();
             ReleaseDC(self.hwnd.get(), hdc);
             let gap = self.s(8);
-            let total = left.iter().chain(right.iter()).map(|b| b.1).sum::<i32>() + gap * 6 + gap * 2 + self.s(20);
+            let total = left.iter().chain(right.iter()).map(|b| b.1).sum::<i32>() + gap * 7 + gap * 2 + self.s(20);
             (left, right, total)
         }
     }
@@ -540,6 +551,8 @@ impl App {
             let hdc = GetDC(hwnd);
             let label_w = self.text_width(hdc, "GitHub project (URL or owner/repo):") + self.s(4);
             let add_w = self.button_width(hdc, "Add project");
+            // room for the widest "Last sync: Nov 25, 2026, 3:05 PM" whatever the current text is
+            let sync_w = self.text_width(hdc, "Last sync: May 00, 0000, 00:00 PM") + self.s(8);
             ReleaseDC(hwnd, hdc);
             // One batched move for every control: a single repaint pass instead of one per control.
             let mut batch = BeginDeferWindowPos(16);
@@ -575,7 +588,8 @@ impl App {
             mv(c.list, m, top, cw - 2 * m, ch - top - status_h - self.s(2));
             let tsz = self.s(28);
             mv(GetDlgItem(hwnd, ID_THEME), cw - m - tsz, ch - status_h + (status_h - tsz) / 2, tsz, tsz);
-            mv(c.status, m, ch - status_h, cw - 2 * m - tsz - gap, status_h);
+            mv(c.last_sync, cw - m - tsz - gap - sync_w, ch - status_h, sync_w, status_h);
+            mv(c.status, m, ch - status_h, cw - 2 * m - tsz - 2 * gap - sync_w, status_h);
             if !batch.is_null() {
                 EndDeferWindowPos(batch);
             }
@@ -586,6 +600,7 @@ impl App {
             // A STATIC with an ellipsis only repaints the newly exposed part when it grows, which
             // garbles the text; repaint the whole control (and its background) every time.
             RedrawWindow(c.status, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
+            RedrawWindow(c.last_sync, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
             self.apply_columns();
         }
     }
@@ -772,6 +787,44 @@ impl App {
         }
     }
 
+    /// Shows the stored last-sync time in the bottom bar.
+    fn update_last_sync(&self) {
+        let text = last_sync_label(&self.data.borrow().settings.last_sync);
+        unsafe {
+            SetWindowTextW(self.ctl.get().last_sync, w(&text).as_ptr());
+        }
+    }
+
+    /// Records "now" as the last sync (saved with the next persist).
+    fn mark_synced(&self) {
+        self.data.borrow_mut().settings.last_sync = now_iso();
+        self.update_last_sync();
+    }
+
+    /// Launch refresh: sync stars (when an account is set up), then check every project for updates.
+    fn startup_refresh(&self) {
+        let has_account = {
+            let s = &self.data.borrow().settings;
+            !s.github_user.is_empty() || !s.token.trim().is_empty()
+        };
+        if has_account {
+            self.startup_chain.set(true);
+            self.sync_stars();
+            if !self.busy.get() {
+                self.startup_chain.set(false);
+                self.startup_check();
+            }
+        } else {
+            self.startup_check();
+        }
+    }
+
+    fn startup_check(&self) {
+        if !self.data.borrow().projects.is_empty() {
+            self.check_updates();
+        }
+    }
+
     pub fn persist(&self) {
         let text = data_to_json(&self.data.borrow());
         if let Err(e) = write_atomic(&self.data_path, &text) {
@@ -806,7 +859,7 @@ impl App {
     fn set_busy(&self, busy: bool, text: Option<&str>) {
         self.busy.set(busy);
         unsafe {
-            for id in [ID_ADD, ID_CHECK] {
+            for id in [ID_ADD, ID_CHECK, ID_STARS] {
                 EnableWindow(GetDlgItem(self.hwnd.get(), id), (!busy) as i32);
             }
         }
@@ -860,14 +913,27 @@ impl App {
     }
 
     fn check_updates(&self) {
+        self.check_projects(None);
+    }
+
+    /// Check every project, or only those whose key is in `only`.
+    fn check_projects(&self, only: Option<&[String]>) {
         if self.busy.get() {
             return;
         }
-        let snapshot: Vec<(String, String, bool)> = self.data.borrow().projects.iter().map(|p| (p.owner.clone(), p.repo.clone(), p.include_prereleases)).collect();
+        let snapshot: Vec<(String, String, bool)> = self
+            .data
+            .borrow()
+            .projects
+            .iter()
+            .filter(|p| only.map_or(true, |keys| keys.contains(&project_key(p))))
+            .map(|p| (p.owner.clone(), p.repo.clone(), p.include_prereleases))
+            .collect();
         if snapshot.is_empty() {
             self.set_status("Nothing to check - add a project first.");
             return;
         }
+        let full = only.is_none();
         let token = self.token();
         self.set_busy(true, Some(&format!("Checking {} project(s) ...", snapshot.len())));
         let net = self.net.clone();
@@ -885,13 +951,126 @@ impl App {
                     Err(e) => results.push((key, None, Some(e.to_string()))),
                 }
             }
-            post_job(target, Job::Checked { results, rate: net.rate_remaining() });
+            post_job(target, Job::Checked { results, rate: net.rate_remaining(), full });
         });
     }
 
+    fn sync_stars(&self) {
+        if self.busy.get() {
+            return;
+        }
+        let (user, token) = {
+            let d = self.data.borrow();
+            (d.settings.github_user.clone(), d.settings.token.trim().to_string())
+        };
+        if user.is_empty() && token.is_empty() {
+            message_box(
+                self.hwnd.get(),
+                "To sync starred repositories, enter your GitHub username in Settings
+(or a personal access token, which syncs the token owner's stars).",
+                MB_OK | MB_ICONINFORMATION,
+            );
+            dialogs::show_settings(self);
+            return;
+        }
+        let who = if user.is_empty() { "your account".to_string() } else { user.clone() };
+        self.set_busy(true, Some(&format!("Reading the starred repositories of {} ...", who)));
+        let net = self.net.clone();
+        let target = self.hwnd.get() as usize;
+        std::thread::spawn(move || {
+            let result = fetch_starred(&*net, &user, &token).map_err(|e| e.to_string());
+            post_job(target, Job::Stars { who, result });
+        });
+    }
+
+    fn apply_star_sync(&self, who: &str, starred: Vec<RepoInfo>) {
+        let hwnd = self.hwnd.get();
+        let plan = plan_star_sync(&self.data.borrow().projects, &starred);
+        let total = starred.len();
+        let mut added_keys: Vec<String> = Vec::new();
+        let mut removed = 0;
+        if !plan.new.is_empty() {
+            let mut text = format!(
+                "{} has {} starred repositories: {} already in your list, {} new.",
+                who, total, plan.present, plan.new.len() + plan.over_cap
+            );
+            if plan.over_cap > 0 {
+                text.push_str(&format!("
+
+The list is limited to {} projects, so only {} can be added.", MAX_PROJECTS, plan.new.len()));
+            }
+            text.push_str(&format!("
+
+Add {} project(s) to the list?", plan.new.len()));
+            if message_box(hwnd, &text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                added_keys = plan.new.iter().map(project_key).collect();
+                merge_projects(&mut self.data.borrow_mut().projects, plan.new);
+            }
+        }
+        if !plan.unstarred.is_empty() {
+            let names = {
+                let d = self.data.borrow();
+                let list: Vec<String> = d.projects.iter().filter(|p| plan.unstarred.contains(&project_key(p))).map(|p| format!("{}/{}", p.owner, p.repo)).collect();
+                list.iter().take(8).cloned().collect::<Vec<_>>().join("
+") + if list.len() > 8 { "
+..." } else { "" }
+            };
+            let text = format!(
+                "{} project(s) added by an earlier star sync are no longer starred:
+
+{}
+
+Remove them from the list? (Projects you added yourself are never removed.)",
+                plan.unstarred.len(), names
+            );
+            if message_box(hwnd, &text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                self.data.borrow_mut().projects.retain(|p| !plan.unstarred.contains(&project_key(p)));
+                self.forget_view();
+                removed = plan.unstarred.len();
+            }
+        }
+        if added_keys.is_empty() && removed == 0 {
+            let full = if plan.over_cap > 0 { format!(" (the list is full: {} projects at most)", MAX_PROJECTS) } else { String::new() };
+            self.set_status(&format!("Star sync: {} starred repositories, nothing changed{}.", total, full));
+            return;
+        }
+        self.persist();
+        self.render();
+        let mut msg = format!("Star sync: {} added", added_keys.len());
+        if removed > 0 {
+            msg.push_str(&format!(", {} removed", removed));
+        }
+        self.set_status(&(msg + "."));
+        if !added_keys.is_empty() && !self.startup_chain.get() {
+            // fetch the current release of the new ones right away (it becomes their "seen" baseline)
+            self.check_projects(Some(&added_keys));
+        }
+    }
+
     fn on_job(&self, job: Job) {
+        let chained = matches!(job, Job::Stars { .. }) && self.startup_chain.get();
+        self.handle_job(job);
+        if chained {
+            // launch refresh: the star sync is done (whatever its outcome); now check every project
+            self.startup_chain.set(false);
+            self.startup_check();
+        }
+    }
+
+    fn handle_job(&self, job: Job) {
         self.set_busy(false, None);
         match job {
+            Job::Stars { result: Err(e), .. } => {
+                self.set_status("Could not read the starred repositories.");
+                if !self.startup_chain.get() {
+                    message_box(self.hwnd.get(), &e, MB_OK | MB_ICONERROR);
+                }
+            }
+            Job::Stars { who, result: Ok(list) } => {
+                self.apply_star_sync(&who, list);
+                self.mark_synced();
+                self.persist();
+            }
             Job::Added(Err(e)) => {
                 self.set_status("Could not add project.");
                 message_box(self.hwnd.get(), &e, MB_OK | MB_ICONERROR);
@@ -908,6 +1087,7 @@ impl App {
                     last_checked: now_iso(),
                     error: None,
                     custom_name: None,
+                    starred: false,
                 };
                 // keep the same cleaning as imports (long titles etc.)
                 if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {
@@ -927,7 +1107,10 @@ impl App {
                 self.render();
                 self.set_status(&msg);
             }
-            Job::Checked { results, rate } => {
+            Job::Checked { results, rate, full } => {
+                if full {
+                    self.mark_synced();
+                }
                 let now = now_iso();
                 let mut errors = 0;
                 {
@@ -1673,6 +1856,7 @@ impl App {
             }
             ID_EXPORT => self.export_json(),
             ID_IMPORT => self.import_json(),
+            ID_STARS => self.sync_stars(),
             1 /* IDOK: Enter */ => {
                 if GetFocus() == self.ctl.get().entry {
                     self.add_project();
@@ -1718,7 +1902,7 @@ fn post_job(target: usize, job: Job) {
     }
 }
 
-const BUTTONS: [(i32, u16, &str); 9] = [
+const BUTTONS: [(i32, u16, &str); 10] = [
     (ID_ADD, G_PLUS, "Add project"),
     (ID_CHECK, G_REFRESH, "Check for updates"),
     (ID_SEEN, G_EYE, "Mark as seen"),
@@ -1728,6 +1912,7 @@ const BUTTONS: [(i32, u16, &str); 9] = [
     (ID_THEME, G_MOON, ""),
     (ID_EXPORT, G_EXPORT, "Export"),
     (ID_IMPORT, G_IMPORT, "Import"),
+    (ID_STARS, G_STAR, "Sync stars"),
 ];
 
 fn json_filter() -> Vec<u16> {
@@ -1911,8 +2096,8 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             0
         }
         WM_STARTUP => {
-            if app.data.borrow().settings.check_on_launch && !app.data.borrow().projects.is_empty() {
-                app.check_updates();
+            if app.data.borrow().settings.check_on_launch {
+                app.startup_refresh();
             }
             0
         }

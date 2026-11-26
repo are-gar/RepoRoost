@@ -23,6 +23,7 @@ const ID_CLOSE: i32 = 402;
 const ID_LINK: i32 = 403;
 const ID_ICON: i32 = 404;
 const ID_HEAD: i32 = 405;
+const ID_USER: i32 = 307;
 
 struct Dlg {
     app: *const App,
@@ -58,6 +59,16 @@ fn register(app: &App) {
 /// Outer rounded frame of the token box, in dialog pixels.
 fn token_frame(app: &App) -> RECT {
     RECT { left: app.s(14), top: app.s(36), right: app.s(14 + 412), bottom: app.s(36 + 26) }
+}
+
+/// Outer rounded frame of the username box.
+fn user_frame(app: &App) -> RECT {
+    RECT { left: app.s(14), top: app.s(170), right: app.s(14 + 412), bottom: app.s(170 + 26) }
+}
+
+/// (edit control id, its frame) for every rounded input box of the Settings window.
+fn frames(app: &App) -> [(i32, RECT); 2] {
+    [(ID_TOKEN, token_frame(app)), (ID_USER, user_frame(app))]
 }
 
 unsafe fn child(dlg: HWND, app: &App, class: &str, text: &str, style: u32, ex: u32, id: i32, x: i32, y: i32, wd: i32, h: i32) -> HWND {
@@ -114,13 +125,13 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()) };
-        let dlg = make_dialog(app, parent, "Settings", 440, 236, &st);
+        let dlg = make_dialog(app, parent, "Settings", 440, 292, &st);
         if dlg.is_null() {
             return;
         }
-        let (token, launch) = {
+        let (token, launch, user) = {
             let d = app.data.borrow();
-            (d.settings.token.clone(), d.settings.check_on_launch)
+            (d.settings.token.clone(), d.settings.check_on_launch, d.settings.github_user.clone())
         };
         child(dlg, app, "STATIC", "GitHub personal access token (optional)", SS_LEFT as u32, 0, 300, 14, 14, 412, 18);
         let edit = child(dlg, app, "EDIT", "", (WS_TABSTOP | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32) as u32, 0, ID_TOKEN, 22, 40, 396, 18);
@@ -131,11 +142,15 @@ pub fn show_settings(app: &App) {
             "Not needed for normal use: releases are read from GitHub's public feed. A token only helps if the feed is blocked or for stable-only mode. It is stored in plain text in projects.json and is never written to exported files.",
             SS_LEFT as u32, 0, ID_NOTE, 14, 68, 412, 74,
         );
-        let cb = child(dlg, app, "BUTTON", "Check for updates when the app starts", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_LAUNCH, 14, 148, 412, 22);
+        child(dlg, app, "STATIC", "GitHub username for Sync stars (blank = the token's owner)", SS_LEFT as u32, 0, 308, 14, 148, 412, 18);
+        let user_edit = child(dlg, app, "EDIT", "", (WS_TABSTOP | ES_AUTOHSCROLL as u32) as u32, 0, ID_USER, 22, 174, 396, 18);
+        SetWindowTextW(user_edit, w(&user).as_ptr());
+        SendMessageW(user_edit, EM_SETLIMIT, 100, 0);
+        let cb = child(dlg, app, "BUTTON", "Sync stars and check for updates when the app starts", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_LAUNCH, 14, 204, 412, 22);
         SendMessageW(cb, BM_SETCHECK, if launch { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 192, 84, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 192, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 192, 84, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 248, 84, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 248, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 248, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -205,10 +220,12 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 st.brush.set(CreateSolidBrush(p.bg));
             }
             FillRect(wp as HDC, &rc, st.brush.get());
-            let edit = GetDlgItem(hwnd, ID_TOKEN);
-            if !edit.is_null() {
-                // rounded frame around the token box (the edit control itself is borderless)
-                let fr = token_frame(app);
+            for (id, fr) in frames(app) {
+                let edit = GetDlgItem(hwnd, id);
+                if edit.is_null() {
+                    continue;
+                }
+                // rounded frame around the input box (the edit control itself is borderless)
                 let fill = CreateSolidBrush(p.field);
                 let pen = CreatePen(PS_SOLID, 1, if GetFocus() == edit { p.sel_bg } else { p.border });
                 let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
@@ -222,11 +239,12 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             1
         }
         WM_LBUTTONDOWN => {
-            let edit = GetDlgItem(hwnd, ID_TOKEN);
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            let fr = token_frame(app);
-            if !edit.is_null() && x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
-                SetFocus(edit);
+            for (id, fr) in frames(app) {
+                let edit = GetDlgItem(hwnd, id);
+                if !edit.is_null() && x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
+                    SetFocus(edit);
+                }
             }
             0
         }
@@ -256,18 +274,32 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_COMMAND => {
             let id = loword(wp) as i32;
-            if id == ID_TOKEN && (hiword(wp) == EN_SETFOCUS as u32 || hiword(wp) == EN_KILLFOCUS as u32) {
-                let fr = token_frame(app);
+            if (id == ID_TOKEN || id == ID_USER) && (hiword(wp) == EN_SETFOCUS as u32 || hiword(wp) == EN_KILLFOCUS as u32) {
+                let fr = if id == ID_TOKEN { token_frame(app) } else { user_frame(app) };
                 InvalidateRect(hwnd, &fr, 1);
             }
             match id {
                 ID_SAVE | 1 if !GetDlgItem(hwnd, ID_TOKEN).is_null() => {
                     let token = text_of(GetDlgItem(hwnd, ID_TOKEN)).trim().to_string();
                     let launch = SendMessageW(GetDlgItem(hwnd, ID_LAUNCH), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+                    let typed_user = text_of(GetDlgItem(hwnd, ID_USER));
+                    let user = if typed_user.trim().is_empty() {
+                        String::new()
+                    } else {
+                        match clean_user(&typed_user) {
+                            Some(u) => u,
+                            None => {
+                                message_box(hwnd, "That does not look like a GitHub username (letters, digits and hyphens, at most 39 characters).", MB_OK | MB_ICONERROR);
+                                SetFocus(GetDlgItem(hwnd, ID_USER));
+                                return 0;
+                            }
+                        }
+                    };
                     {
                         let mut d = app.data.borrow_mut();
                         d.settings.token = token.chars().take(200).collect();
                         d.settings.check_on_launch = launch;
+                        d.settings.github_user = user;
                     }
                     app.persist();
                     app.set_status("Settings saved.");

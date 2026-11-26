@@ -17,6 +17,7 @@ It ships as one small `.exe` with nothing to install.
 - Double-click a project row (or use **Open release page**) to open its release page in your browser; double-clicking the **Project** name renames it instead
 - **Rename** a project: click the pencil that appears when you hover it, or select it and press **F2**, or right-click > Rename, or double-click the name. *Reset name* brings the GitHub name back
 - Click the **Project**, **Repository**, **Published** or **Status** header to sort (click again to reverse)
+- **Sync stars** adds every repository starred by a GitHub account. Set the username in **Settings** (or leave it blank and use a token to sync the token owner's stars, private ones included). Repositories you unstar later can be removed on the next sync; projects you added yourself are never removed
 - **Import / Export** the list as `.json` (merge or replace on import; the token is never exported)
 - **Light / dark** mode: click the moon / sun icon at the bottom right (starts with your Windows theme)
 - Columns resize in proportion when you resize the window; drag a column border to change the proportions
