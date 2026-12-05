@@ -18,7 +18,7 @@ pub use dupes::*;
 
 pub const APP_NAME: &str = "RepoRoost";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const REPO_URL: &str = "https://github.com/are-gar/github-release-tracker-rs";
+pub const REPO_URL: &str = "https://github.com/are-gar/RepoRoost";
 pub const NO_DESCRIPTION: &str = "No description, website, or topics provided.";
 pub const MAX_PROJECTS: usize = 2000;
 /// Pages of 100 read from the starred list (so at most 5000 stars).
