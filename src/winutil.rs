@@ -117,3 +117,45 @@ pub const SS_NOTIFY: u32 = 0x100;
 pub const SS_CENTERIMAGE: u32 = 0x200;
 pub const SS_ENDELLIPSIS: u32 = 0x4000;
 pub const EM_SETLIMIT: u32 = 197; // EM_SETLIMITTEXT
+
+// ---------------------------------------------------------------------------
+// Token encryption (Windows DPAPI, bound to the current Windows account)
+// ---------------------------------------------------------------------------
+/// Extra secret mixed into the encryption, so other programs using DPAPI cannot decrypt the token
+/// by accident (any program running as the same user still can, on purpose; DPAPI's limit).
+const TOKEN_ENTROPY: &[u8] = b"GitHubReleaseTracker/token/v1";
+
+unsafe fn dpapi(input: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::*;
+    let inb = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_ptr() as *mut u8 };
+    let ent = CRYPT_INTEGER_BLOB { cbData: TOKEN_ENTROPY.len() as u32, pbData: TOKEN_ENTROPY.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let ok = if encrypt {
+        CryptProtectData(&inb, w("GitHub token").as_ptr(), &ent, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    } else {
+        CryptUnprotectData(&inb, null_mut(), &ent, null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+    if !encrypt {
+        // wipe the plain text DPAPI handed us before giving the memory back
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+    }
+    LocalFree(out.pbData as HLOCAL);
+    Some(bytes)
+}
+
+/// The token encrypted for this Windows account, as base64; None if Windows refused.
+pub fn protect_token(token: &str) -> Option<String> {
+    unsafe { dpapi(token.as_bytes(), true) }.map(|b| crate::base64_encode(&b))
+}
+
+/// The token from `protect_token`'s output; None if it cannot be decrypted here (another Windows
+/// account or PC, or damaged).
+pub fn unprotect_token(blob: &str) -> Option<String> {
+    let bytes = crate::base64_decode(blob)?;
+    let plain = unsafe { dpapi(&bytes, false) }?;
+    String::from_utf8(plain).ok()
+}

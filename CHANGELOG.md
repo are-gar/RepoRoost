@@ -1,9 +1,71 @@
 # Changelog
 
-## [Fork] - Sync stars (merged onto upstream 2.4.0)
-- **Sync stars**: a new toolbar button that adds the repositories starred by a GitHub account. Enter the username in Settings, or leave it blank with a token to sync the token owner's stars. New projects get their current release as the "seen" baseline, so a sync does not flag them all as updates. Projects added by a sync that are later unstarred can be removed on the next sync; projects added by hand are never removed.
-- On launch the app now syncs stars (when a username or token is set) and then checks every project for updates. The Settings option is renamed "Sync stars and check for updates when the app starts" and is on by default.
-- The bottom bar shows the date and time of the last sync (e.g. "Nov 25, 2026, 3:05 PM") (a star sync or a full update check). It is saved in `projects.json`.
+## [2.6.0] - 2026-12-04
+
+### Token
+- The GitHub token is now stored **encrypted for your Windows account** (Windows DPAPI, with an app-specific key) as `"token_protected"` in `projects.json`, never in plain text. A plain-text token from an older version is read once and encrypted when the app starts. On another Windows account or PC the token cannot be decrypted: the app says so once, works without it, and keeps the encrypted token in the file until you enter a new one in Settings. The Settings note says how it is stored.
+
+### Safer saving
+- Fields the app does not know (from a newer version) are kept as they are when it saves: per project, in `"settings"` and at the top level (at most 50 per object, 32 KB).
+- `projects.json` now carries `"min_version"` (the oldest version that may save it). A version older than that opens the file **read-only** (the title says so) and saves nothing. Versions before 2.6.0 know neither rule.
+
+### Duplicates and renames
+- *Show:* > **Possible duplicates** lists projects that look like the same thing, group by group: the same repository name under different owners, the same description (30+ characters), or a release link pointing at another listed project.
+- Right-click > **Merge duplicates...** (two or more selected) keeps one project and removes the others. The kept one is the working one with the newest release (on a tie, the one the others' links point at), or the row you right-clicked if you pick that. It gets every tag of the group, the favorite star if any had it, a custom name, and counts as added by hand if any was.
+- Right-click > **Not duplicates** stops listing the selected projects together (saved as `"dup_ignored"` pairs).
+- **Renamed or moved GitHub repositories** are followed: when a project's release link points at another owner/repo, the update check moves the project to the new address (unless that address is already listed). The status bar names the moved projects and how many duplicate groups there are.
+
+### Auto-tag rules
+- Settings > **Tag rules...**: one rule per line, `Tags: words`. Projects whose name, repository, description or topics contain one of the words get the tags. Whole words, any case; punctuation counts as a space; a trailing `*` matches the start of a word; run-together repository names are split into words. Lines starting with `#` are comments.
+- Rules tag every project you add by hand or by Sync stars. **Apply to all projects...** previews which projects get which tags, then applies them. Rules only ever add tags. Saved as `"tag_rules"`.
+
+### Code
+- New `src/rules.rs` and `src/dupes.rs` (no Windows code), DPAPI helpers in `src/winutil.rs`. 73 unit tests (10 new); no clippy warnings in the new code.
+- Checked with the real exe on a copy of a 514-project list: token migration and reload, unknown fields kept, read-only mode with a newer `min_version` (file untouched). Not checked on screen: the Tag rules window, the duplicates view and the merge dialogs.
+
+## [2.5.0] - 2026-11-28
+Fork release: everything since upstream 2.4.0.
+
+### Tags
+- **Give projects your own tags:** right-click > *Edit tags...*, **Ctrl+T** in the list, or double-click a cell in the new **Tags** column. In the *Edit tags* window, type a tag (or several, separated by commas) and press **Enter** or the *Enter* button: it appears below as a pill; the **✕** on a pill removes it. Enter in an empty box (or *Save*) saves. With several projects selected, the pills are the tags they all share: tags you add go to all of them, tags you remove are removed from all of them, and their other tags are kept.
+- New **Tags** column (last): every tag is a colored pill; tags that do not fit are summed up as *+2 more* (click it for a menu of the hidden tags). Click the header to sort A-Z by tag (click again for Z-A); untagged projects always come last.
+- **Click a pill** to show only the projects with that tag. **Right-click a pill** for *Show only*, *Rename tag*, *Color* and *Delete tag*.
+- **Rename a tag everywhere** (pill menu, or row menu > *Rename tag*): "Gaming" -> "Games" in every project. Renaming to a tag that already exists merges the two, with one spelling everywhere. A search or *Show:* filter on the old tag follows the rename.
+- **Delete a tag everywhere** (pill menu, or row menu > *Delete tag*). Asks first; the projects stay, only the tag (and its color) goes.
+- **Tag colors:** pill menu > *Color*, row menu > *Tag color*, or right-click a pill in *Edit tags*. 12 colors (Green, Amber, Blue, Purple, Red, Teal, Orange, Grey, Yellow, Pink, Indigo, Brown), shown as swatches, or *Automatic*. A color belongs to the tag (every project), follows it when it is renamed, and is the same in light and dark mode: bright, softly saturated pills with dark text (contrast 5.3:1 or better). Automatic colors come from the first 8 and never change.
+- **Topics as tags:** a project's topics (GitHub, GitLab, Gitea / Forgejo) are stored when it is added or star-synced. *Edit tags* offers them under "Suggested from the project's topics" (one click adds one). Settings > **Tag new projects with their topics** (off by default) tags new projects with them right away.
+- Pills are drawn smooth (anti-aliased), their text is centered on the capital letters (measured from the font, so it no longer sits up to 1 px low at 125-200% scaling), and the pill under the mouse is outlined (white in dark mode, dark in light mode) in the list, the tag search list and *Edit tags*.
+- List rows are a little taller (28 px at 100% scaling) to make room for the pills.
+- Tags are cleaned when saved and loaded: one line, no commas, at most 30 characters, at most 20 per project, sorted A-Z; the same tag in a different case counts as one.
+
+### Search and filter
+- The search box also matches tags, and `tag:name` matches only projects with exactly that tag.
+- New **Search: All / Search: Tags** button. In Tags mode only tags are searched; separate several with commas (every one must match). A whole tag matches exactly ("Thor" does not find "Thoroughbred"); a partial one matches every tag containing it. A list of matching tags with project counts drops down under the box: click one, or Up / Down and Enter; Esc closes it. The mode is remembered between starts.
+- *Show:* has a **Tag** sub-menu with every tag in use, how many projects have it and how many of those have an update (e.g. "Gaming  12 · 3 updates"), plus *No tags*.
+- The status bar message about a tag filter goes away once the filter is cleared or changed.
+
+### Update highlight
+- Rows with an update are highlighted **green** by default (was yellow).
+- Settings > **Highlight for projects with an update**: Green, Yellow (the old look), Blue, Teal, Purple, Pink, Orange, Red or Grey, each with its own shade for dark and light mode.
+
+### Sync stars
+- **Sync stars**: a toolbar button that adds the repositories starred by a GitHub account. Enter the username in Settings, or leave it blank with a token to sync the token owner's stars. New projects get their current release as the "seen" baseline, so a sync does not flag them all as updates. Projects added by a sync that are later unstarred can be removed on the next sync; projects added by hand are never removed.
+- On launch the app syncs stars (when a username or token is set) and then checks every project for updates. The Settings option is renamed "Sync stars and check for updates when the app starts" and is on by default.
+- The bottom bar shows the date and time of the last sync (a star sync or a full update check).
+
+### Import and export
+- Importing (Merge) a file with projects you already track adds that file's tags to them instead of dropping them; the status bar says how many got tags.
+- Exports carry the colors of the tags they contain. Merge only colors tags that have no color yet; Replace uses the file's colors.
+
+### Fixes
+- The rename pencil no longer appears below the list (over the status bar) when hovering a row that is cut off at the bottom.
+
+### projects.json
+- New, only written when used: per project `"tags"` and `"topics"`; in `"settings"`: `"tag_colors"`, `"update_color"`, `"search_tags"`, `"topics_as_tags"`, `"github_user"`, `"last_sync"`. Older versions ignore and **drop** these when they save the file, so do not open a tagged list with an older version.
+
+### Code
+- Tag logic in `src/tags.rs`, the tag parts of the window in `src/ui/tags.rs`, so upstream changes merge with few conflicts. 63 unit tests; no clippy warnings in the new code.
+- Checked on screen (Windows 11, 200% scaling, dark mode): main window with pills and *+N more*, green highlight, *Search* button, *Edit tags* with pills, ✕ buttons and topic suggestions, Settings. Not checked on screen: light mode, the hover outline, the menus with color swatches, and the tag search list.
 
 ## [2.4.0] - 2026-11-25
 - **Favorites.** Right-click > *Add to favorites* / *Remove from favorites*. Favorites show a ★ before the name (display only: renaming, sorting and search use the plain name). New *Show:* item **★ Favorites** (after *All projects*); the search box still narrows it. Saved as `"favorite": true` in `projects.json`, only for starred projects.

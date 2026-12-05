@@ -1,5 +1,9 @@
 //! The main window: toolbar, list view, status bar, dark/light theme, DPI scaling.
 
+mod tags;
+pub use tags::tag_chip_colors;
+use tags::suggest_sub;
+
 use crate::dialogs;
 use crate::http::WinHttpNet;
 use crate::winutil::*;
@@ -43,9 +47,11 @@ pub const ID_FCLEAR: i32 = 118;
 pub const ID_FCOUNT: i32 = 119;
 pub const ID_STARS: i32 = 120;
 pub const ID_LASTSYNC: i32 = 121;
+pub const ID_FMODE: i32 = 122;
+pub const ID_SUGGEST: i32 = 123;
 const TIMER_PENCIL: usize = 77;
 const TIMER_FILTER: usize = 78;
-const M_KIND: u32 = 300; // 301..=306 pick a status filter
+const M_KIND: u32 = 300; // 301..=307 pick a status filter
 const G_EDIT: u16 = 0xE70F;
 // popup menu ids
 const M_OPEN: u32 = 201;
@@ -57,15 +63,39 @@ const M_PRE: u32 = 206;
 const M_REMOVE: u32 = 207;
 const M_CHECKSEL: u32 = 209;
 const M_FAV: u32 = 210;
+const M_TAGS: u32 = 211;
+const M_MERGE: u32 = 212;
+const M_NOTDUP: u32 = 213;
 const M_COPY: u32 = 208;
+// Show menu: "No tags", then one item per tag in use (M_TAGF + index)
+const M_UNTAGGED: u32 = 999;
+const M_TAGF: u32 = 1000;
+// "+n more" menu of a Tags cell: M_CHIPMORE + tag index
+const M_CHIPMORE: u32 = 3000;
+// right-click on a pill
+const M_PILL_SHOW: u32 = 3900;
+const M_PILL_RENAME: u32 = 3901;
+// row menu > Rename tag: M_RENTAG + index into all_tags()
+const M_RENTAG: u32 = 40000;
+const M_PILL_DELETE: u32 = 3902;
+// row menu > Delete tag: M_DELTAG + index into all_tags()
+const M_DELTAG: u32 = 80000;
+// colour menus: base + palette slot, base + COLOR_AUTO for "Automatic"
+pub const COLOR_AUTO: u32 = 15;
+const M_PILL_COLOR: u32 = 4000;
+// row menu > Tag color > tag i > colour: M_TAGCOLOR + i * 16 + slot
+const M_TAGCOLOR: u32 = 1_000_000;
+/// At most this many suggestions are visible at once (the rest scroll).
+const SUGGEST_ROWS: i32 = 8;
 // private window messages
 const WM_JOB: u32 = WM_APP + 1;
 const WM_RELAYOUT: u32 = WM_APP + 2;
 const WM_RENAMED: u32 = WM_APP + 3;
 const WM_TRACKED: u32 = WM_APP + 4;
 const WM_STARTUP: u32 = WM_APP + 5;
+const WM_SUGGEST_CHECK: u32 = WM_APP + 6;
 
-const COLS: [(&str, &str); 7] = [
+const COLS: [(&str, &str); 8] = [
     ("name", "Project"),
     ("repo", "Repository"),
     ("source", "Source"),
@@ -73,6 +103,7 @@ const COLS: [(&str, &str); 7] = [
     ("published", "Published"),
     ("status", "Status"),
     ("checked", "Last checked"),
+    ("tags", "Tags"),
 ];
 
 // Segoe MDL2 Assets glyphs (present on Windows 10 and 11)
@@ -89,6 +120,8 @@ const G_SUN: u16 = 0xE706;
 const G_STAR: u16 = 0xE734;
 const G_FILTER: u16 = 0xE71C;
 const G_CLEAR: u16 = 0xE894;
+const G_SEARCH: u16 = 0xE721;
+const G_TAG: u16 = 0xE8EC;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -127,6 +160,39 @@ pub fn palette(dark: bool) -> Palette {
         }
     }
 }
+
+/// (background, text) of a row with an update, for highlight `i` (see UPDATE_COLOR_NAMES). Soft
+/// tints, so the row text stays easy to read; separate shades for dark and light mode.
+pub fn update_colors(dark: bool, i: usize) -> (u32, u32) {
+    const N: usize = UPDATE_COLOR_NAMES.len();
+    const DARK: [(u32, u32); N] = [
+        (0x1e4a2c, 0xc8f5d2), // green
+        (0x4d4210, 0xffe9a6), // yellow (the old default)
+        (0x1d3b5e, 0xcfe3ff), // blue
+        (0x16484a, 0xc4f1ec), // teal
+        (0x3a2c5c, 0xe2d6ff), // purple
+        (0x57203f, 0xffd3ec), // pink
+        (0x5a3214, 0xffd9bd), // orange
+        (0x5a1f26, 0xffd0d6), // red
+        (0x3f4248, 0xf0f1f3), // grey
+    ];
+    const LIGHT: [(u32, u32); N] = [
+        (0xd8f5dd, 0x1b1b1b),
+        (0xfff3cd, 0x1b1b1b),
+        (0xdbeafe, 0x1b1b1b),
+        (0xd3f3ef, 0x1b1b1b),
+        (0xebe3fb, 0x1b1b1b),
+        (0xfbe0ef, 0x1b1b1b),
+        (0xfde4d0, 0x1b1b1b),
+        (0xfbdcdf, 0x1b1b1b),
+        (0xe6e8eb, 0x1b1b1b),
+    ];
+    let (bg, fg) = if dark { DARK[i % N] } else { LIGHT[i % N] };
+    (hex(bg), hex(fg))
+}
+
+/// Row height of the list at 96 DPI (room for the tag pills).
+const ROW_H: i32 = 28;
 
 #[derive(Clone, Copy)]
 struct Ctl {
@@ -189,6 +255,34 @@ pub struct App {
     startup_chain: Cell<bool>,
     filter_frame: Cell<RECT>,
     filter_kind: RefCell<String>,
+    /// A 1-pixel-wide image list whose height sets the list's row height.
+    row_images: Cell<HIMAGELIST>,
+    /// The search box searches tags only (comma-separated) instead of names, repositories and tags.
+    tags_mode: Cell<bool>,
+    /// Drop-down list of tags under the search box (tags-only mode) and the tags it shows.
+    suggest: Cell<HWND>,
+    suggest_items: RefCell<Vec<(String, usize)>>,
+    /// Set while the program itself changes the search text (no suggestions for that).
+    setting_filter: Cell<bool>,
+    /// The tag pill under the mouse in the list (row, tag index), and the hovered suggestion (-1 none).
+    chip_hover: Cell<Option<(usize, usize)>>,
+    suggest_hover: Cell<isize>,
+    /// Measured from the UI font: (first, last) ink row of a capital letter, and the line height.
+    cap_box: Cell<(i32, i32)>,
+    line_h: Cell<i32>,
+    /// The filter (search text, Show value, tags-only) that the status bar is describing, if it is
+    /// describing one; when the filter changes, that message is out of date and is replaced.
+    filter_note: RefCell<Option<(String, String, bool)>>,
+    /// projects.json needs a newer version (its `min_version`): nothing is saved, so nothing in it
+    /// is lost.
+    read_only: Cell<bool>,
+    /// The saved token could not be decrypted (another Windows account or PC). Its encrypted form
+    /// is kept in the file until a token is entered or cleared in Settings.
+    pub token_lost: Cell<bool>,
+    /// The token that `settings.token_protected` holds, so it is only encrypted again when it changes.
+    protected_for: RefCell<String>,
+    /// The file had the token in plain text (older version): saved once at startup, encrypted.
+    migrate_token: Cell<bool>,
 }
 
 fn null_ctl() -> Ctl {
@@ -263,7 +357,20 @@ pub fn make_font(face: &str, pt: i32, weight: i32, dpi: u32) -> HFONT {
 impl App {
     pub fn new(hinst: HINSTANCE) -> App {
         let data_path = data_file();
-        let data = load_data(&data_path);
+        let mut data = load_data(&data_path);
+        let read_only = !can_save(&data.file_min_version, APP_VERSION);
+        // the token: encrypted in the file (DPAPI), or in plain text from an older version
+        let plain_in_file = !data.settings.token.trim().is_empty();
+        let (mut token_lost, mut protected_for) = (false, String::new());
+        if !data.settings.token_protected.is_empty() {
+            match unprotect_token(&data.settings.token_protected) {
+                Some(t) => {
+                    data.settings.token = t.clone();
+                    protected_for = t;
+                }
+                None => token_lost = !plain_in_file,
+            }
+        }
         let dark = match data.settings.theme.as_str() {
             "dark" => true,
             "light" => false,
@@ -297,11 +404,94 @@ impl App {
             startup_chain: Cell::new(false),
             filter_frame: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
             filter_kind: RefCell::new("all".to_string()),
+            row_images: Cell::new(0),
+            tags_mode: Cell::new(false),
+            suggest: Cell::new(null_mut()),
+            suggest_items: RefCell::new(Vec::new()),
+            setting_filter: Cell::new(false),
+            chip_hover: Cell::new(None),
+            suggest_hover: Cell::new(-1),
+            cap_box: Cell::new((3, 11)),
+            line_h: Cell::new(15),
+            filter_note: RefCell::new(None),
+            read_only: Cell::new(read_only),
+            token_lost: Cell::new(token_lost),
+            protected_for: RefCell::new(protected_for),
+            migrate_token: Cell::new(plain_in_file),
+        }
+    }
+
+    /// Once the window is up: tell about a file this version may not save or a token that could
+    /// not be decrypted, and encrypt a token an older version left in plain text.
+    fn after_load(&self) {
+        let hwnd = self.hwnd.get();
+        if self.read_only.get() {
+            let need = self.data.borrow().file_min_version.clone();
+            unsafe { SetWindowTextW(hwnd, w(&format!("{} (read-only)", APP_NAME)).as_ptr()) };
+            message_box(
+                hwnd,
+                &format!(
+                    "projects.json was saved by a newer version of {} and needs version {} or later (this is {}).\n\nTo keep everything in it safe, this version will not save any changes. Please use the newer version.",
+                    APP_NAME, need, APP_VERSION
+                ),
+                MB_OK | MB_ICONWARNING,
+            );
+            return;
+        }
+        if self.migrate_token.replace(false) {
+            self.persist();
+            if !self.token_lost.get() && !self.data.borrow().settings.token_protected.is_empty() {
+                self.set_status("Your GitHub token is now stored encrypted for your Windows account.");
+            }
+        }
+        if self.token_lost.get() {
+            message_box(
+                hwnd,
+                "The saved GitHub token could not be decrypted. It is encrypted for the Windows account (and PC) that saved it.\n\nThe app works without it. To use a token here, enter it again in Settings.",
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+
+    /// Encrypt the token into `settings.token_protected` (only when it changed). Returns false if
+    /// Windows could not encrypt it (then it is not saved at all).
+    fn seal_token(&self) -> bool {
+        let mut d = match self.data.try_borrow_mut() {
+            Ok(d) => d,
+            Err(_) => return true, // a caller is reading the data; the stored form is still current
+        };
+        let token = d.settings.token.trim().to_string();
+        if token.is_empty() {
+            if !self.token_lost.get() {
+                d.settings.token_protected.clear();
+            }
+            self.protected_for.borrow_mut().clear();
+            return true;
+        }
+        if *self.protected_for.borrow() == token && !d.settings.token_protected.is_empty() {
+            return true;
+        }
+        match protect_token(&token) {
+            Some(blob) => {
+                d.settings.token_protected = blob;
+                *self.protected_for.borrow_mut() = token;
+                self.token_lost.set(false);
+                true
+            }
+            None => {
+                d.settings.token_protected.clear();
+                self.protected_for.borrow_mut().clear();
+                false
+            }
         }
     }
 
     pub fn pal(&self) -> Palette {
-        palette(self.dark.get())
+        let mut p = palette(self.dark.get());
+        // rows with an update use the highlight chosen in Settings (Green by default)
+        let i = self.data.try_borrow().map_or(0, |d| update_color_index(&d.settings.update_color));
+        (p.update_bg, p.update_fg) = update_colors(self.dark.get(), i);
+        p
     }
 
     pub fn s(&self, v: i32) -> i32 {
@@ -409,6 +599,9 @@ impl App {
                 return false;
             }
             if msg.hwnd == main || IsChild(main, msg.hwnd) != 0 {
+                if msg.message == WM_KEYDOWN && focus == ctl.filter && self.suggestions_visible() && self.suggest_key(msg.wParam) {
+                    return true;
+                }
                 if msg.message == WM_KEYDOWN && msg.wParam == 'F' as usize && GetKeyState(VK_CONTROL as i32) < 0 {
                     SetFocus(ctl.filter);
                     SendMessageW(ctl.filter, EM_SETSEL, 0, -1);
@@ -463,7 +656,16 @@ impl App {
                 SendMessageW(list, LVM_INSERTCOLUMNW, i, &col as *const LVCOLUMNW as isize);
             }
             SendMessageW(entry, EM_SETLIMIT, 300, 0);
-            SendMessageW(filter, EM_SETLIMIT, 100, 0);
+            SendMessageW(filter, EM_SETLIMIT, 300, 0);
+            // tag suggestions: an owner-drawn list box that floats over the project list, hidden until needed
+            let suggest = mk(
+                "LISTBOX", "",
+                WS_BORDER | WS_VSCROLL | WS_CLIPSIBLINGS | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT) as u32,
+                0, ID_SUGGEST,
+            );
+            ShowWindow(suggest, SW_HIDE);
+            self.suggest.set(suggest);
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(suggest, Some(suggest_sub), 3, 0);
             // hover pencil (rename): a small owner-drawn button that floats over the list
             let pencil = mk("BUTTON", "", BS_OWNERDRAW as u32 | WS_CLIPSIBLINGS, 0, ID_PENCIL);
             ShowWindow(pencil, SW_HIDE);
@@ -480,6 +682,8 @@ impl App {
             SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as isize);
             self.apply_fonts();
             self.apply_theme();
+            let remembered = self.data.borrow().settings.search_tags;
+            self.set_search_mode(remembered, false);
             self.update_last_sync();
             self.update_headings();
             self.render();
@@ -509,7 +713,33 @@ impl App {
             // The list view hands its font to the header; set the bold one afterwards.
             SendMessageW(c.header, WM_SETFONT, f.bold as usize, 1);
         }
+        self.set_row_height();
+        self.measure_caps();
+        unsafe {
+            let sg = self.suggest.get();
+            if !sg.is_null() {
+                SendMessageW(sg, LB_SETITEMHEIGHT, 0, self.s(ROW_H) as isize);
+            }
+        }
         self.refresh_list_layout();
+    }
+
+    /// Taller rows than the font alone gives, so the tag pills have room. A report-view list takes
+    /// its row height from its small image list; a 1-pixel-wide one changes nothing else.
+    fn set_row_height(&self) {
+        unsafe {
+            let c = self.ctl.get();
+            let il = ImageList_Create(1, self.s(ROW_H), ILC_COLOR32, 1, 0);
+            if il == 0 {
+                return;
+            }
+            SendMessageW(c.list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il);
+            // the list only frees the image list it holds when it is destroyed; free the old one now
+            let old = self.row_images.replace(il);
+            if old != 0 {
+                ImageList_Destroy(old);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ theme
@@ -626,6 +856,7 @@ impl App {
             // room for the widest "Last sync: Nov 25, 2026, 3:05 PM" whatever the current text is
             let sync_w = self.text_width(hdc, "Last sync: May 00, 0000, 00:00 PM") + self.s(8);
             let flabel_w = self.text_width(hdc, "Filter:") + self.s(4);
+            let mode_w = self.button_width(hdc, "Search: Tags").max(self.button_width(hdc, "Search: All"));
             let kind_w = self.button_width(hdc, "Show: Updates available");
             let clear_w = self.button_width(hdc, "Clear");
             let count_w = self.text_width(hdc, "0000 of 0000") + self.s(8);
@@ -668,7 +899,9 @@ impl App {
             mv(GetDlgItem(hwnd, ID_FCLEAR), x, y3, clear_w, row_h);
             x -= gap + kind_w;
             mv(GetDlgItem(hwnd, ID_FKIND), x, y3, kind_w, row_h);
-            let ff = RECT { left: m + flabel_w + gap, top: y3, right: (x - gap).max(m + flabel_w + gap + self.s(40)), bottom: y3 + row_h };
+            mv(GetDlgItem(hwnd, ID_FMODE), m + flabel_w + gap, y3, mode_w, row_h);
+            let fl = m + flabel_w + gap + mode_w + gap;
+            let ff = RECT { left: fl, top: y3, right: (x - gap).max(fl + self.s(40)), bottom: y3 + row_h };
             self.filter_frame.set(ff);
             mv(c.filter, ff.left + self.s(8), ff.top + (row_h - th) / 2, ff.right - ff.left - 2 * self.s(8), th);
             let status_h = self.s(28);
@@ -818,17 +1051,43 @@ impl App {
         unsafe {
             let menu = CreatePopupMenu();
             let cur = self.filter_kind.borrow().clone();
+            let check = |on: bool| if on { MF_CHECKED } else { 0 };
             for (i, (value, text)) in STATUS_FILTERS.iter().enumerate() {
-                AppendMenuW(menu, MF_STRING | if *value == cur { MF_CHECKED } else { 0 }, M_KIND as usize + i + 1, w(text).as_ptr());
+                AppendMenuW(menu, MF_STRING | check(*value == cur), M_KIND as usize + i + 1, w(text).as_ptr());
                 if i == 0 {
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 }
             }
+            // Tags: a sub-menu with every tag in use (and "No tags"), so a tag is one click away.
+            let tags = all_tags_with_updates(&self.data.borrow().projects);
+            let cur_tag = cur.strip_prefix("tag:").map(|t| t.to_lowercase());
+            let sub = CreatePopupMenu();
+            AppendMenuW(sub, MF_STRING | check(cur == "untagged"), M_UNTAGGED as usize, w("No tags").as_ptr());
+            if !tags.is_empty() {
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+            }
+            for (i, (tag, n, up)) in tags.iter().enumerate() {
+                // "&" would be read as a keyboard shortcut marker; right of the tab: how many
+                // projects, and how many of them have an update
+                let count = if *up > 0 { format!("{}  \u{00B7}  {} update{}", n, up, if *up == 1 { "" } else { "s" }) } else { n.to_string() };
+                let text = format!("{}\t{}", tag.replace('&', "&&"), count);
+                let on = cur_tag.as_deref() == Some(tag.to_lowercase().as_str());
+                AppendMenuW(sub, MF_STRING | check(on), M_TAGF as usize + i, w(&text).as_ptr());
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            let tagged_view = cur == "untagged" || cur_tag.is_some();
+            AppendMenuW(menu, MF_POPUP | check(tagged_view), sub as usize, w("Tag").as_ptr());
             let mut rc: RECT = std::mem::zeroed();
             GetWindowRect(GetDlgItem(self.hwnd.get(), ID_FKIND), &mut rc);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.bottom, 0, self.hwnd.get(), null());
-            DestroyMenu(menu);
-            self.run_menu_command(cmd as u32);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.bottom, 0, self.hwnd.get(), null()) as u32;
+            DestroyMenu(menu); // also destroys the sub-menu
+            if cmd == M_UNTAGGED {
+                self.set_kind("untagged");
+            } else if cmd >= M_TAGF && ((cmd - M_TAGF) as usize) < tags.len() {
+                self.set_kind(&format!("tag:{}", tags[(cmd - M_TAGF) as usize].0));
+            } else {
+                self.run_menu_command(cmd);
+            }
         }
     }
 
@@ -836,11 +1095,18 @@ impl App {
         unsafe {
             let c = self.ctl.get();
             let keep = self.selected_keys();
+            self.chip_hover.set(None); // row numbers are about to change
             self.suppress.set(true);
             {
                 let data = self.data.borrow();
-                let shown = filter_matches(&data.projects, &self.filter_query(), &self.filter_kind.borrow());
-                let order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                let kind = self.filter_kind.borrow().clone();
+                let ignored = &data.settings.dup_ignored;
+                let shown = filter_matches_with(&data.projects, &self.filter_query(), &kind, self.tags_mode.get(), ignored);
+                let mut order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                if kind == "duplicate" {
+                    // each group of possible duplicates together
+                    order = duplicate_order(&find_duplicates(&data.projects, ignored), &order);
+                }
                 let count = shown.iter().filter(|&&b| b).count();
                 let total = data.projects.len();
                 let text = if count != total { format!("{} of {}", count, total) } else { format!("{} project{}", total, if total == 1 { "" } else { "s" }) };
@@ -865,6 +1131,22 @@ impl App {
             self.suppress.set(false);
             self.apply_columns();
         }
+        // A status message about the filter ("Showing projects tagged ...") is out of date once the
+        // filter changed (Esc, Clear, other text, another Show value).
+        let stale = self.filter_note.borrow().as_ref().is_some_and(|n| *n != self.filter_state());
+        if stale {
+            if self.filter_active() {
+                self.set_status("");
+            } else {
+                let total = self.data.borrow().projects.len();
+                self.set_status(&format!("Filter cleared: showing all {} project{}.", total, if total == 1 { "" } else { "s" }));
+            }
+        }
+    }
+
+    /// What decides which projects are listed: (search text, Show value, tags-only search).
+    fn filter_state(&self) -> (String, String, bool) {
+        (self.filter_query().trim().to_string(), self.filter_kind.borrow().clone(), self.tags_mode.get())
     }
 
     fn cell_text(&self, row: usize, col: usize) -> String {
@@ -880,7 +1162,8 @@ impl App {
             3 => release_label(p),
             4 => published_label(p),
             5 => status_text(p),
-            _ => checked_label(p),
+            6 => checked_label(p),
+            _ => tags_label(p),
         }
     }
 
@@ -911,7 +1194,7 @@ impl App {
             self.sort_asc.set(!self.sort_asc.get());
         } else {
             *self.sort_col.borrow_mut() = id.to_string();
-            self.sort_asc.set(id != "published"); // A-Z for names, newest first for dates
+            self.sort_asc.set(id != "published"); // A-Z for names and tags, newest first for dates
         }
         {
             let mut d = self.data.borrow_mut();
@@ -925,6 +1208,7 @@ impl App {
 
     // ------------------------------------------------------------------ status / persistence
     pub fn set_status(&self, text: &str) {
+        *self.filter_note.borrow_mut() = None; // a new message never describes the filter (see filter_by_tag)
         *self.status_text.borrow_mut() = text.to_string();
         unsafe {
             SetWindowTextW(self.ctl.get().status, w(text).as_ptr());
@@ -970,6 +1254,12 @@ impl App {
     }
 
     pub fn persist(&self) {
+        if self.read_only.get() {
+            return; // the file needs a newer version (see after_load)
+        }
+        if !self.seal_token() {
+            message_box(self.hwnd.get(), "Windows could not encrypt the GitHub token, so it was not saved. Everything else was.", MB_OK | MB_ICONWARNING);
+        }
         let text = data_to_json(&self.data.borrow());
         if let Err(e) = write_atomic(&self.data_path, &text) {
             message_box(self.hwnd.get(), &format!("Could not save projects.json:\n{}", e), MB_OK | MB_ICONERROR);
@@ -1063,7 +1353,7 @@ impl App {
                     Ok(i) => i,
                     Err(GitHubError::NotFound(m)) => return Err(m),
                     // API unavailable (e.g. rate-limited): the release feed is enough.
-                    Err(_) => RepoInfo { owner: owner.clone(), repo: repo.clone(), title: repo.clone(), description: String::new(), html_url: format!("https://github.com/{}/{}", owner, repo), host: None, kind: None },
+                    Err(_) => RepoInfo { owner: owner.clone(), repo: repo.clone(), title: repo.clone(), description: String::new(), html_url: format!("https://github.com/{}/{}", owner, repo), host: None, kind: None, topics: Vec::new() },
                 };
                 Ok((info, latest?))
             })();
@@ -1148,7 +1438,19 @@ impl App {
 
     fn apply_star_sync(&self, who: &str, starred: Vec<RepoInfo>) {
         let hwnd = self.hwnd.get();
-        let plan = plan_star_sync(&self.data.borrow().projects, &starred);
+        let mut plan = plan_star_sync(&self.data.borrow().projects, &starred);
+        refresh_topics(&mut self.data.borrow_mut().projects, &starred); // saved by the caller
+        if self.data.borrow().settings.topics_as_tags {
+            for p in plan.new.iter_mut() {
+                p.tags = clean_tags(p.topics.iter().map(|t| t.as_str()));
+            }
+        }
+        {
+            let rules = &self.data.borrow().settings.tag_rules;
+            for p in plan.new.iter_mut() {
+                apply_rules(p, rules);
+            }
+        }
         let total = starred.len();
         let mut added_keys: Vec<String> = Vec::new();
         let mut removed = 0;
@@ -1252,6 +1554,9 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     custom_name: None,
                     starred: false,
                     favorite: false,
+                    tags: if self.data.borrow().settings.topics_as_tags { clean_tags(info.topics.iter().map(|t| t.as_str())) } else { Vec::new() },
+                    topics: info.topics.clone(),
+                    extra: Default::default(),
                 };
                 // keep the same cleaning as imports (long titles etc.)
                 if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {
@@ -1261,10 +1566,20 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.set_status("Already in the list.");
                     return;
                 }
-                let msg = match &p.latest {
+                // auto-tag rules
+                let ruled = {
+                    let rules = &self.data.borrow().settings.tag_rules;
+                    let new = rule_tags_for(&p, rules);
+                    apply_rules(&mut p, rules);
+                    new
+                };
+                let mut msg = match &p.latest {
                     Some(l) => format!("Added {} - current release {}.", p.title, if l.tag.is_empty() { &l.name } else { &l.tag }),
                     None => format!("Added {} - it has no published releases yet.", p.title),
                 };
+                if !ruled.is_empty() {
+                    msg.push_str(&format!(" Tagged by your rules: {}.", ruled.join(", ")));
+                }
                 self.data.borrow_mut().projects.push(p);
                 self.persist();
                 unsafe { SetWindowTextW(self.ctl.get().entry, w("").as_ptr()) };
@@ -1292,6 +1607,11 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                         }
                     }
                 }
+                // repositories renamed or moved on GitHub: follow them to the new address
+                let moved = fix_renames(&mut self.data.borrow_mut().projects);
+                if !moved.is_empty() {
+                    self.forget_view();
+                }
                 self.persist();
                 self.render();
                 if let Some(m) = limit {
@@ -1306,6 +1626,18 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 }
                 if let Some(r) = rate {
                     msg.push_str(&format!(". API calls left this hour: {}", r));
+                }
+                if !moved.is_empty() {
+                    let list: Vec<String> = moved.iter().take(3).map(|(a, b)| format!("{} -> {}", a, b)).collect();
+                    let more = if moved.len() > 3 { format!(" and {} more", moved.len() - 3) } else { String::new() };
+                    msg.push_str(&format!(". Renamed on GitHub, updated: {}{}", list.join(", "), more));
+                }
+                let dups = {
+                    let d = self.data.borrow();
+                    find_duplicates(&d.projects, &d.settings.dup_ignored).len()
+                };
+                if dups > 0 {
+                    msg.push_str(&format!(". {} group{} of possible duplicates (Show > Possible duplicates)", dups, if dups == 1 { "" } else { "s" }));
                 }
                 self.set_status(&(msg + "."));
             }
@@ -1410,6 +1742,73 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         self.set_status(&format!("Removed {} project(s).", keys.len()));
     }
 
+    /// Key of the row with the keyboard focus (the one right-clicked), if any.
+    fn focused_key(&self) -> Option<String> {
+        let row = unsafe { SendMessageW(self.ctl.get().list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize) };
+        let (data, view) = (self.data.borrow(), self.view.borrow());
+        usize::try_from(row).ok().and_then(|r| view.get(r)).and_then(|&i| data.projects.get(i)).map(project_key)
+    }
+
+    /// Merge the selected projects into one (right-click > Merge duplicates...).
+    fn merge_selected(&self) {
+        let keys = self.selected_keys();
+        if keys.len() < 2 {
+            self.set_status("Select two or more projects to merge.");
+            return;
+        }
+        let (auto, names) = {
+            let d = self.data.borrow();
+            let members: Vec<usize> = (0..d.projects.len()).filter(|&i| keys.contains(&project_key(&d.projects[i]))).collect();
+            let keep = pick_keeper(&d.projects, &members);
+            let names: Vec<(String, String)> = members.iter().map(|&i| (project_key(&d.projects[i]), format!("{}/{}", d.projects[i].owner, d.projects[i].repo))).collect();
+            (project_key(&d.projects[keep]), names)
+        };
+        let label = |k: &str| names.iter().find(|n| n.0 == k).map(|n| n.1.clone()).unwrap_or_default();
+        let others = |k: &str| names.iter().filter(|n| n.0 != k).map(|n| n.1.clone()).collect::<Vec<_>>().join("\n   ");
+        let focused = self.focused_key().filter(|k| *k != auto && keys.contains(k));
+        let body = format!(
+            "Merge {} projects into one?\n\nKeep:\n   {}\nRemove:\n   {}\n\nThe kept project gets all of their tags, is a favorite if any of them was, and keeps a custom name.",
+            keys.len(), label(&auto), others(&auto)
+        );
+        let keep = match &focused {
+            Some(f) => {
+                let text = format!("{}\n\nYes = merge like this\nNo = keep the row you right-clicked instead ({})\nCancel = do nothing", body, label(f));
+                match message_box(self.hwnd.get(), &text, MB_YESNOCANCEL | MB_ICONQUESTION) {
+                    IDYES => auto.clone(),
+                    IDNO => f.clone(),
+                    _ => return,
+                }
+            }
+            None => {
+                if message_box(self.hwnd.get(), &body, MB_OKCANCEL | MB_ICONQUESTION) != IDOK {
+                    return;
+                }
+                auto.clone()
+            }
+        };
+        let result = merge_duplicates_keeping(&mut self.data.borrow_mut().projects, &keys, Some(&keep));
+        self.forget_view();
+        self.persist();
+        self.render();
+        match result {
+            Some((kept, removed)) => self.set_status(&format!("Merged into {}: removed {}.", kept, removed.join(", "))),
+            None => self.set_status("Nothing merged."),
+        }
+    }
+
+    /// Mark the selected projects as not duplicates of each other (right-click > Not duplicates).
+    fn not_duplicates(&self) {
+        let keys = self.selected_keys();
+        if keys.len() < 2 {
+            self.set_status("Select two or more projects first.");
+            return;
+        }
+        ignore_duplicates(&mut self.data.borrow_mut().settings.dup_ignored, &keys);
+        self.persist();
+        self.render();
+        self.set_status(&format!("{} projects marked as not duplicates of each other; they are no longer listed together under Possible duplicates.", keys.len()));
+    }
+
     fn rename_selected(&self) {
         unsafe {
             let c = self.ctl.get();
@@ -1486,15 +1885,24 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             ),
             MB_YESNOCANCEL | MB_ICONQUESTION,
         );
+        let colors = parse_import_colors(&raw);
         let msg = match choice {
             IDYES => {
                 let total = projects.len();
-                let added = merge_projects(&mut self.data.borrow_mut().projects, projects);
-                format!("Imported: {} new project(s) added, {} already in the list.", added, total - added)
+                let mut d = self.data.borrow_mut();
+                // projects already listed keep theirs, plus the file's tags (an import never drops tags)
+                let retagged = merge_tags_from(&mut d.projects, &projects);
+                let added = merge_projects(&mut d.projects, projects);
+                merge_tag_colors(&mut d.settings.tag_colors, &colors, false);
+                let tags_note = if retagged > 0 { format!(" (tags added to {})", retagged) } else { String::new() };
+                format!("Imported: {} new project(s) added, {} already in the list{}.", added, total - added, tags_note)
             }
             IDNO => {
                 let n = projects.len();
-                self.data.borrow_mut().projects = projects;
+                let mut d = self.data.borrow_mut();
+                d.projects = projects;
+                merge_tag_colors(&mut d.settings.tag_colors, &colors, true);
+                drop(d);
                 self.forget_view();
                 format!("Imported: list replaced with {} project(s).", n)
             }
@@ -1515,7 +1923,10 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             Some(p) => p,
             None => return,
         };
-        let payload = build_export(&self.data.borrow().projects, &now_iso());
+        let payload = {
+            let d = self.data.borrow();
+            build_export(&d.projects, &d.settings.tag_colors, &now_iso())
+        };
         let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
         match write_atomic(std::path::Path::new(&path), &text) {
             Ok(()) => self.set_status(&format!("Exported {} project(s) to {} (token not included).", self.data.borrow().projects.len(), path)),
@@ -1541,15 +1952,52 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             add(M_SEEN, "Mark as seen", 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_FAV, if sel.iter().all(|s| s.2) { "Remove from favorites" } else { "Add to favorites" }, 0);
+            add(M_TAGS, "Edit tags...\tCtrl+T", 0);
+            // Rename tag > every tag in use (renaming applies to all projects, not just the selection)
+            let all = all_tags(&self.data.borrow().projects);
+            let sub = CreatePopupMenu();
+            for (i, (t, n)) in all.iter().enumerate() {
+                AppendMenuW(sub, MF_STRING, M_RENTAG as usize + i, w(&format!("{}\t{}", t.replace('&', "&&"), n)).as_ptr());
+            }
+            AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, sub as usize, w("Rename tag").as_ptr());
+            let dsub = CreatePopupMenu();
+            for (i, (t, n)) in all.iter().enumerate() {
+                AppendMenuW(dsub, MF_STRING, M_DELTAG as usize + i, w(&format!("{}\t{}", t.replace('&', "&&"), n)).as_ptr());
+            }
+            AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, dsub as usize, w("Delete tag").as_ptr());
+            // Tag color > every tag in use > the colours
+            let mut swatches = Vec::new();
+            let csub = CreatePopupMenu();
+            for (i, (t, _)) in all.iter().enumerate() {
+                let (cm, bmps) = self.color_menu(t, M_TAGCOLOR + i as u32 * 16);
+                swatches.extend(bmps);
+                AppendMenuW(csub, MF_POPUP, cm as usize, w(&t.replace('&', "&&")).as_ptr());
+            }
+            AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, csub as usize, w("Tag color").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_RENAME, "Rename...\tF2", if sel.len() == 1 { 0 } else { MF_GRAYED });
             add(M_RESET, "Reset name", if sel.iter().any(|s| s.1) { 0 } else { MF_GRAYED });
             add(M_PRE, "Include pre-releases", if sel[0].0 { MF_CHECKED } else { 0 });
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            add(M_MERGE, "Merge duplicates...", if sel.len() >= 2 { 0 } else { MF_GRAYED });
+            add(M_NOTDUP, "Not duplicates", if sel.len() >= 2 { 0 } else { MF_GRAYED });
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_REMOVE, "Remove", 0);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.hwnd.get(), null());
-            DestroyMenu(menu);
-            self.run_menu_command(cmd as u32);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.hwnd.get(), null()) as u32;
+            DestroyMenu(menu); // also destroys the Rename tag sub-menu
+            for b in swatches {
+                DeleteObject(b as HGDIOBJ);
+            }
+            if cmd >= M_TAGCOLOR && (((cmd - M_TAGCOLOR) / 16) as usize) < all.len() {
+                let tag = all[((cmd - M_TAGCOLOR) / 16) as usize].0.clone();
+                self.color_command(&tag, (cmd - M_TAGCOLOR) % 16);
+            } else if cmd >= M_DELTAG && ((cmd - M_DELTAG) as usize) < all.len() {
+                self.delete_tag_everywhere(&all[(cmd - M_DELTAG) as usize].0);
+            } else if cmd >= M_RENTAG && ((cmd - M_RENTAG) as usize) < all.len() {
+                self.rename_tag_everywhere(&all[(cmd - M_RENTAG) as usize].0);
+            } else {
+                self.run_menu_command(cmd);
+            }
         }
     }
 
@@ -1560,10 +2008,13 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             M_SEEN => self.mark_seen(),
             M_CHECKSEL => self.check_projects(Some(self.selected_keys())),
             M_FAV => self.toggle_favorite(),
+            M_TAGS => self.edit_tags(),
             M_RENAME => self.rename_selected(),
             M_RESET => self.reset_names(),
             M_PRE => self.toggle_prerelease(),
             M_REMOVE => self.remove_selected(),
+            M_MERGE => self.merge_selected(),
+            M_NOTDUP => self.not_duplicates(),
             n if n > M_KIND && (n - M_KIND) as usize <= STATUS_FILTERS.len() => self.set_kind(STATUS_FILTERS[(n - M_KIND - 1) as usize].0),
             M_COPY => {
                 copy_to_clipboard(self.hwnd.get(), &self.status_text.borrow());
@@ -1596,12 +2047,20 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         };
         let kind_text;
         let text: &str = if id == ID_FKIND {
-            kind_text = format!("Show: {}", status_filter_text(&self.filter_kind.borrow()));
+            kind_text = format!("Show: {}", filter_kind_text(&self.filter_kind.borrow()));
             &kind_text
+        } else if id == ID_FMODE {
+            if self.tags_mode.get() { "Search: Tags" } else { "Search: All" }
         } else {
             text
         };
-        let glyph = if id == ID_THEME { if self.dark.get() { G_SUN } else { G_MOON } } else { glyph };
+        let glyph = if id == ID_THEME {
+            if self.dark.get() { G_SUN } else { G_MOON }
+        } else if id == ID_FMODE && self.tags_mode.get() {
+            G_TAG
+        } else {
+            glyph
+        };
         let disabled = dis.itemState & ODS_DISABLED != 0;
         let pressed = dis.itemState & ODS_SELECTED != 0;
         let hdc = dis.hDC;
@@ -1790,6 +2249,14 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             return; // under the header
         }
         let mut pt = POINT { x: (col_right - size - self.s(4)).max(0), y: r.top + ((r.bottom - r.top) - size) / 2 };
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(c.list, &mut cr);
+        if pt.y + size > cr.bottom || pt.x + size > cr.right {
+            // the row is cut off at the bottom (or the column is scrolled away): the pencil would
+            // stick out of the list, over the status bar
+            self.hide_pencil();
+            return;
+        }
         MapWindowPoints(c.list, self.hwnd.get(), &mut pt, 1);
         self.pencil_row.set(row);
         SetWindowPos(self.pencil.get(), HWND_TOP, pt.x, pt.y, size, size, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1866,7 +2333,9 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 let mut x = -GetScrollPos(c.list, SB_HORZ);
                 for col in 0..COLS.len() {
                     let wd = SendMessageW(c.list, LVM_GETCOLUMNWIDTH, col, 0) as i32;
-                    if x + wd > 0 && x < cr.right {
+                    if x + wd > 0 && x < cr.right && COLS[col].0 == "tags" {
+                        self.draw_tag_chips(hdc, RECT { left: x + pad, top: ir.top, right: x + wd - pad, bottom: ir.bottom - 1 }, row, fg, bg, bg == p.sel_bg);
+                    } else if x + wd > 0 && x < cr.right {
                         let t = w(&self.cell_text(row, col));
                         let mut tr = RECT { left: x + pad, top: ir.top, right: x + wd - pad, bottom: ir.bottom };
                         DrawTextW(hdc, t.as_ptr(), -1, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1980,6 +2449,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     if row >= 0 && hti.iSubItem == 0 {
                         self.hide_pencil();
                         self.rename_row(row); // Project column: rename, same as the pencil
+                    } else if row >= 0 && COLS.get(hti.iSubItem as usize).map(|c| c.0) == Some("tags") {
+                        self.edit_tags(); // Tags column: edit the tags
                     } else {
                         self.open_release();
                     }
@@ -1988,6 +2459,13 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             }
             NM_RCLICK => {
                 let n = &*(nm as *const NMITEMACTIVATE);
+                // on a tag pill: that tag's own menu instead of the row menu
+                if let Some((row, Ok(i))) = self.chip_hit(n.ptAction.x, n.ptAction.y) {
+                    if let Some(tag) = self.row_tags(row).get(i).cloned() {
+                        self.pill_menu(&tag);
+                        return 0;
+                    }
+                }
                 if n.iItem >= 0 {
                     let st = SendMessageW(c.list, LVM_GETITEMSTATE, n.iItem as usize, LVIS_SELECTED as isize) as u32;
                     if st & LVIS_SELECTED == 0 {
@@ -2010,6 +2488,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.remove_selected();
                 } else if k.wVKey == VK_F2 {
                     self.rename_selected();
+                } else if k.wVKey == b'T' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                    self.edit_tags();
                 } else if k.wVKey == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
                     // Ctrl+A: select every listed project (a filter limits it); -1 = all items
                     let mut st: LVITEMW = std::mem::zeroed();
@@ -2078,9 +2558,29 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             ID_FILTER => {
                 if notify == EN_CHANGE as u32 {
                     SetTimer(self.hwnd.get(), TIMER_FILTER, 150, None); // re-list shortly after the last keystroke
+                    if !self.setting_filter.get() {
+                        self.update_suggestions();
+                    }
                 } else if notify == EN_SETFOCUS as u32 || notify == EN_KILLFOCUS as u32 {
                     let fr = self.filter_frame.get();
                     InvalidateRect(self.hwnd.get(), &fr, 1);
+                    if notify == EN_SETFOCUS {
+                        self.update_suggestions();
+                    } else {
+                        // decide once the focus has landed (a click in the tag list must not close it first)
+                        PostMessageW(self.hwnd.get(), WM_SUGGEST_CHECK, 0, 0);
+                    }
+                }
+            }
+            ID_FMODE => self.set_search_mode(!self.tags_mode.get(), true),
+            ID_SUGGEST => {
+                if notify == LBN_SELCHANGE {
+                    let i = SendMessageW(self.suggest.get(), LB_GETCURSEL, 0, 0);
+                    if i >= 0 {
+                        self.apply_suggestion(i as usize);
+                    }
+                } else if notify == LBN_KILLFOCUS {
+                    PostMessageW(self.hwnd.get(), WM_SUGGEST_CHECK, 0, 0);
                 }
             }
             ID_FKIND => self.kind_menu(),
@@ -2138,7 +2638,8 @@ fn post_job(target: usize, job: Job) {
     }
 }
 
-const BUTTONS: [(i32, u16, &str); 12] = [
+const BUTTONS: [(i32, u16, &str); 13] = [
+    (ID_FMODE, G_SEARCH, ""),
     (ID_FKIND, G_FILTER, ""),
     (ID_FCLEAR, G_CLEAR, "Clear"),
     (ID_ADD, G_PLUS, "Add project"),
@@ -2217,6 +2718,7 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_SIZE => {
             app.hide_pencil();
+            app.hide_suggestions();
             if wp != SIZE_MINIMIZED as usize {
                 app.layout();
             }
@@ -2277,8 +2779,21 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             app.brushes.get().field as LRESULT
         }
         WM_DRAWITEM => {
-            app.draw_button(&*(lp as *const DRAWITEMSTRUCT));
+            let dis = &*(lp as *const DRAWITEMSTRUCT);
+            if dis.CtlType == ODT_LISTBOX {
+                app.draw_suggestion(dis);
+            } else {
+                app.draw_button(dis);
+            }
             1
+        }
+        WM_CTLCOLORLISTBOX => app.brushes.get().field as LRESULT,
+        WM_SUGGEST_CHECK => {
+            let f = GetFocus();
+            if f != app.ctl.get().filter && f != app.suggest.get() {
+                app.hide_suggestions();
+            }
+            0
         }
         WM_NOTIFY => app.on_notify(lp as *const NMHDR),
         WM_COMMAND => {
@@ -2343,6 +2858,7 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             0
         }
         WM_STARTUP => {
+            app.after_load();
             if app.data.borrow().settings.check_on_launch {
                 app.startup_refresh();
             }
@@ -2392,8 +2908,33 @@ unsafe extern "system" fn list_sub(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
     if !ap.is_null() {
         let app = &*ap;
         match msg {
-            WM_MOUSEMOVE => app.list_mouse_move((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32),
-            WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | WM_KEYDOWN | WM_LBUTTONDOWN => app.hide_pencil(),
+            WM_MOUSEMOVE => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+                app.list_mouse_move(x, y);
+                app.update_chip_hover(Some((x, y)));
+            }
+            WM_MOUSELEAVE => app.update_chip_hover(None),
+            WM_LBUTTONDOWN => {
+                app.hide_pencil();
+                // a click on a tag pill filters by that tag (Ctrl / Shift clicks only select, as usual)
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+                let modifier = GetKeyState(VK_CONTROL as i32) < 0 || GetKeyState(VK_SHIFT as i32) < 0;
+                if let Some((row, hit)) = if modifier { None } else { app.chip_hit(x, y) } {
+                    let r = windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp); // select the row first
+                    app.chip_clicked(row, hit);
+                    return r;
+                }
+            }
+            WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT => {
+                let mut pt: POINT = std::mem::zeroed();
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+                if app.chip_hit(pt.x, pt.y).is_some() {
+                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                    return 1;
+                }
+            }
+            WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | WM_KEYDOWN => app.hide_pencil(),
             _ => {}
         }
     }

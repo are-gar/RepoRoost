@@ -237,7 +237,7 @@ fn import_merge_export() {
     assert_eq!(mine.len(), 2);
     assert_eq!(mine[0].custom_name, None);
     // export has no token
-    let e = build_export(&mine, "2026-11-19T10:00:00").to_string();
+    let e = build_export(&mine, &Default::default(), "2026-11-19T10:00:00").to_string();
     assert!(!e.contains("token") && e.contains("\"format\":2"));
 }
 
@@ -246,7 +246,7 @@ fn json_file_is_compatible_with_the_python_version() {
     let mut p = proj("o", "r");
     p.latest = Some(Release { url: "https://github.com/o/r/releases/tag/v1".into(), ..rel(5, "v1", "2026-01-01T00:00:00Z") });
     p.seen_id = Some(Id::Int(5));
-    let d = Data { settings: Settings { theme: "dark".into(), ..Settings::default() }, projects: vec![p.clone()] };
+    let d = Data { settings: Settings { theme: "dark".into(), ..Settings::default() }, projects: vec![p.clone()], ..Data::default() };
     let text = data_to_json(&d);
     // key order and shape as written by the Python version
     let keys: Vec<&str> = ["\"owner\"", "\"repo\"", "\"title\"", "\"description\"", "\"html_url\"", "\"include_prereleases\"", "\"fmt\"", "\"latest\"", "\"seen_id\"", "\"seen_tag\"", "\"last_checked\"", "\"error\""].to_vec();
@@ -367,7 +367,7 @@ fn fetch_starred_pages_and_errors() {
 
 #[test]
 fn star_sync_plan() {
-    let info = |o: &str, r: &str| RepoInfo { owner: o.into(), repo: r.into(), title: r.into(), description: String::new(), html_url: String::new(), host: None, kind: None };
+    let info = |o: &str, r: &str| RepoInfo { owner: o.into(), repo: r.into(), title: r.into(), description: String::new(), html_url: String::new(), host: None, kind: None, topics: Vec::new() };
     let mut manual = proj("keep", "manual"); // added by hand, not starred any more: never removed
     manual.starred = false;
     let mut gone = proj("old", "star");
@@ -383,7 +383,7 @@ fn star_sync_plan() {
     assert!(p.starred && p.seen_id.is_none() && p.fmt.is_none());
     assert_eq!(p.html_url, "https://github.com/new/one"); // empty url falls back
     // the flag survives a save/load round trip, and is not written for normal projects
-    let d = Data { settings: Settings::default(), projects: vec![p.clone(), proj("a", "b")] };
+    let d = Data { settings: Settings::default(), projects: vec![p.clone(), proj("a", "b")], ..Data::default() };
     let text = data_to_json(&d);
     assert_eq!(text.matches("\"starred\"").count(), 1);
     assert!(!text.contains("github_user"));
@@ -396,14 +396,14 @@ fn star_sync_plan() {
 
 #[test]
 fn github_user_setting_roundtrip() {
-    let d = Data { settings: Settings { github_user: "octocat".into(), ..Settings::default() }, projects: vec![] };
+    let d = Data { settings: Settings { github_user: "octocat".into(), ..Settings::default() }, projects: vec![], ..Data::default() };
     assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.github_user, "octocat");
     assert_eq!(parse_data(r#"{"settings": {"github_user": "bad/name"}}"#).unwrap().settings.github_user, "");
 }
 
 #[test]
 fn last_sync_setting_roundtrip_and_label() {
-    let d = Data { settings: Settings { last_sync: "2026-11-25T15:05:09".into(), ..Settings::default() }, projects: vec![] };
+    let d = Data { settings: Settings { last_sync: "2026-11-25T15:05:09".into(), ..Settings::default() }, projects: vec![], ..Data::default() };
     assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.last_sync, "2026-11-25T15:05:09");
     assert_eq!(last_sync_label("2026-11-25T15:05:09"), "Last sync: Nov 25, 2026, 3:05 PM");
     assert_eq!(last_sync_label("2026-01-04T09:30:00"), "Last sync: Jan 4, 2026, 9:30 AM");
@@ -541,7 +541,7 @@ fn other_host_projects_storage_and_compat() {
     let raw = json!({"projects": [n.clone(), gh.clone(), "owner/x", "https://git.example.org/o/r", "garbage"]});
     let (imp, skipped) = parse_import(&raw).unwrap();
     assert_eq!((imp.len(), skipped), (3, 2));
-    let (again, _) = parse_import(&build_export(&imp, "2026-11-22T00:00:00")).unwrap();
+    let (again, _) = parse_import(&build_export(&imp, &Default::default(), "2026-11-22T00:00:00")).unwrap();
     assert_eq!(again.iter().map(project_key).collect::<Vec<_>>(), imp.iter().map(project_key).collect::<Vec<_>>());
 }
 
@@ -777,5 +777,613 @@ mod v24_tests {
         assert!(!data_to_json(&Data::default()).contains("window"));
         let bad = text.replace("\"x\": -5", "\"x\": \"no\"");
         assert_eq!(parse_data(&bad).unwrap().settings.window, None);
+    }
+}
+
+mod tag_tests {
+    use super::*;
+
+    fn tagged(repo: &str, tags: &[&str]) -> Project {
+        let mut p = proj("o", repo);
+        p.tags = clean_tags(tags.iter().copied());
+        p
+    }
+
+    fn names(ps: &[Project], q: &str, k: &str) -> Vec<String> {
+        ps.iter().zip(filter_matches(ps, q, k)).filter(|(_, m)| *m).map(|(p, _)| p.repo.clone()).collect()
+    }
+
+    #[test]
+    fn cleaning_and_parsing() {
+        assert_eq!(parse_tags("emulator, Windows,  tools ,,"), vec!["emulator", "tools", "Windows"]);
+        assert_eq!(parse_tags("a; b\nc"), vec!["a", "b", "c"]);
+        assert_eq!(parse_tags("Tools, tools, TOOLS"), vec!["Tools"]); // first spelling wins
+        assert_eq!(parse_tags("  retro   games  "), vec!["retro games"]);
+        assert!(parse_tags(" , ; ").is_empty());
+        assert_eq!(clean_tag(&"x".repeat(50)).chars().count(), MAX_TAG_LEN);
+        let many: Vec<String> = (0..30).map(|i| format!("t{:02}", i)).collect();
+        assert_eq!(parse_tags(&many.join(",")).len(), MAX_TAGS);
+    }
+
+    #[test]
+    fn stored_only_when_present_and_cleaned_on_load() {
+        let p = tagged("r", &["b", "a"]);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["tags"], json!(["a", "b"]));
+        assert!(serde_json::to_value(proj("o", "r")).unwrap().get("tags").is_none());
+        let raw = json!({"owner": "o", "repo": "r", "tags": ["  x ", 5, "", "X", "y,z"]});
+        assert_eq!(normalize_project(&raw).unwrap().tags, vec!["x", "y z"]);
+        assert!(normalize_project(&json!({"owner": "o", "repo": "r", "tags": "x"})).unwrap().tags.is_empty());
+        // survives a save / load round trip
+        let mut d = Data::default();
+        d.projects.push(tagged("r", &["emu"]));
+        assert_eq!(parse_data(&data_to_json(&d)).unwrap().projects[0].tags, vec!["emu"]);
+    }
+
+    #[test]
+    fn search_and_filter() {
+        let ps = vec![tagged("one", &["emulator", "windows"]), tagged("two", &["tools"]), tagged("three", &[]), tagged("four", &["Emulators"])];
+        // plain words also match tags (substring, any case)
+        assert_eq!(names(&ps, "EMUL", "all"), vec!["one", "four"]);
+        // tag: needs the exact tag
+        assert_eq!(names(&ps, "tag:emulator", "all"), vec!["one"]);
+        assert_eq!(names(&ps, "tag:Emulator tag:windows", "all"), vec!["one"]);
+        assert_eq!(names(&ps, "tag:", "all").len(), 0); // "tag:" alone is just text
+        // Show menu values
+        assert_eq!(names(&ps, "", "tag:TOOLS"), vec!["two"]);
+        assert_eq!(names(&ps, "", "untagged"), vec!["three"]);
+        assert_eq!(names(&ps, "four", "tag:emulator"), Vec::<String>::new());
+        assert_eq!(filter_kind_text("untagged"), "No tags");
+        assert_eq!(filter_kind_text("tag:emu"), "Tag: emu");
+        assert_eq!(filter_kind_text("tag:abcdefghijklmnopqrstu"), "Tag: abcdefghijklmnop\u{2026}");
+        assert_eq!(filter_kind_text("error"), "Errors");
+    }
+
+    #[test]
+    fn sorting_by_tags_keeps_untagged_last() {
+        let ps = vec![tagged("c", &[]), tagged("b", &["zeta"]), tagged("a", &[]), tagged("d", &["Alpha", "beta"]), tagged("e", &["alpha"])];
+        let order = |asc| sort_order(&ps, "tags", asc).into_iter().map(|i| ps[i].repo.clone()).collect::<Vec<_>>();
+        assert_eq!(order(true), vec!["e", "d", "b", "a", "c"]);
+        assert_eq!(order(false), vec!["b", "d", "e", "a", "c"]);
+        assert!(SORTABLE.contains(&"tags"));
+        assert_eq!(parse_data(r#"{"settings": {"sort_col": "tags"}}"#).unwrap().settings.sort_col, "tags");
+    }
+
+    #[test]
+    fn listing_and_editing() {
+        let ps = vec![tagged("a", &["emu", "win"]), tagged("b", &["Emu", "linux"]), tagged("c", &[])];
+        assert_eq!(all_tags(&ps), vec![("emu".to_string(), 2), ("linux".to_string(), 1), ("win".to_string(), 1)]);
+        let sel: Vec<&Project> = ps.iter().take(2).collect();
+        assert_eq!(common_tags(&sel), vec!["emu"]);
+        assert!(common_tags(&[]).is_empty());
+        assert_eq!(tags_label(&ps[0]), "emu, win");
+
+        // one project: the box replaces the tags
+        let mut p = ps[0].clone();
+        let before = p.tags.clone();
+        assert!(apply_tag_edit(&mut p, &before, &parse_tags("win, new")));
+        assert_eq!(p.tags, vec!["new", "win"]);
+        let before = p.tags.clone();
+        assert!(!apply_tag_edit(&mut p, &before, &parse_tags("new, win")));
+
+        // several projects: shown = common tags; removing "emu" and adding "x" keeps the others
+        let shown = common_tags(&sel);
+        let typed = parse_tags("x");
+        let (mut a, mut b) = (ps[0].clone(), ps[1].clone());
+        assert!(apply_tag_edit(&mut a, &shown, &typed));
+        assert!(apply_tag_edit(&mut b, &shown, &typed));
+        assert_eq!(a.tags, vec!["win", "x"]);
+        assert_eq!(b.tags, vec!["linux", "x"]);
+        // a new spelling of an existing tag replaces it
+        let mut c = ps[1].clone();
+        assert!(apply_tag_edit(&mut c, &["Emu".into()], &parse_tags("EMU")));
+        assert_eq!(c.tags, vec!["EMU", "linux"]);
+    }
+
+    #[test]
+    fn chip_fitting() {
+        let more = |n: usize| if n < 10 { 50 } else { 58 }; // "+2 more" is about 50 px wide
+        let w = [60, 60, 40, 80]; // e.g. Android, Gaming, Thor, Dual Screen
+        // everything fits (no label needed): 60+60+40+80 + 3 gaps of 4 = 252
+        assert_eq!(fit_chips(&w, 4, 252, more), 4);
+        // one pixel short: the label takes the room of the last chips
+        assert_eq!(fit_chips(&w, 4, 251, more), 3); // 60+4+60+4+40+4 + 50 = 222
+        assert_eq!(fit_chips(&w, 4, 200, more), 2); // "Android, Gaming +2 more" = 178
+        assert_eq!(fit_chips(&w, 4, 120, more), 1);
+        assert_eq!(fit_chips(&w, 4, 100, more), 0); // not even one chip plus the label
+        assert_eq!(fit_chips(&[], 4, 100, more), 0);
+        assert_eq!(fit_chips(&[60], 4, 60, more), 1);
+        assert_eq!(fit_chips(&[60], 4, 59, more), 0);
+        assert_eq!(more_label(2), "+2 more");
+    }
+
+    #[test]
+    fn tag_colours_are_stable() {
+        assert_eq!(tag_color("Gaming"), tag_color("gaming"));
+        assert!(tag_color("x") < TAG_COLORS);
+        // fixed hash, not a per-run random one: the same tag keeps its colour across starts
+        assert_eq!(tag_color("android"), tag_color("ANDROID"));
+        let slots: std::collections::HashSet<usize> = ["android", "gaming", "thor", "dual screen", "tools", "emulator", "windows", "linux"].iter().map(|t| tag_color(t)).collect();
+        assert!(slots.len() >= 4, "colours should vary between tags: {:?}", slots);
+    }
+
+    #[test]
+    fn tags_only_search() {
+        let ps = vec![tagged("a", &["Thor", "Android"]), tagged("b", &["Thoroughbred"]), tagged("c", &["Dual Screen", "android"]), tagged("d", &[])];
+        let names = |q: &str, k: &str| ps.iter().zip(filter_matches_mode(&ps, q, k, true)).filter(|(_, m)| *m).map(|(p, _)| p.repo.clone()).collect::<Vec<_>>();
+        assert_eq!(names("thor", "all"), vec!["a"]); // a whole tag: exact
+        assert_eq!(names("tho", "all"), vec!["a", "b"]); // still typing: contains
+        assert_eq!(names("android, dual screen", "all"), vec!["c"]); // every term must match
+        assert_eq!(names("ANDROID", "all"), vec!["a", "c"]);
+        assert_eq!(names("", "all"), vec!["a", "b", "c", "d"]);
+        assert_eq!(names("", "untagged"), vec!["d"]);
+        assert_eq!(names("a", "all"), vec!["a", "c"]); // names are not searched: repo "b" has no tag with an "a"
+        assert!(names("c", "all").contains(&"c".to_string())); // "c" is in "Dual sCreen"
+        assert_eq!(names("zzz", "all"), Vec::<String>::new());
+        assert_eq!(tag_terms(" a ,, Dual   Screen ,"), vec!["a", "dual screen"]);
+    }
+
+    #[test]
+    fn suggestions_and_completion() {
+        let ps = vec![tagged("a", &["Thor", "Android"]), tagged("b", &["Thoroughbred", "Android"]), tagged("c", &["Gaming"])];
+        let names = |q: &str| tag_suggestions(&ps, q).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        assert_eq!(names(""), vec!["Android", "Gaming", "Thor", "Thoroughbred"]);
+        assert_eq!(names("tho"), vec!["Thor", "Thoroughbred"]);
+        assert_eq!(names("android, "), vec!["Gaming", "Thor", "Thoroughbred"]); // already typed: left out
+        assert_eq!(names("android, g"), vec!["Gaming", "Thoroughbred"]); // contains "g"
+        assert_eq!(names("android, ga"), vec!["Gaming"]);
+        assert_eq!(tag_suggestions(&ps, "andr")[0], ("Android".to_string(), 2));
+        assert_eq!(complete_tag_query("tho", "Thor"), "Thor");
+        assert_eq!(complete_tag_query("Android ,  ga", "Gaming"), "Android, Gaming");
+    }
+
+    #[test]
+    fn pill_text_is_centred_on_the_capitals() {
+        // Measured with GDI, Segoe UI 9 pt at 200%: the line is 32 px tall and a capital's ink
+        // covers rows 9..=25 of it; the pill is 39 px tall. DT_VCENTER put the line top 3 px down
+        // (cap centre 1 px below the pill centre); the capitals must be centred exactly.
+        let top = pill_text_top(20, 39, 9, 25);
+        assert_eq!(top, 22);
+        let cap_centre = (top + 9) as f64 + (25 - 9 + 1) as f64 / 2.0;
+        assert_eq!(cap_centre, 20.0 + 39.0 / 2.0);
+        // 100%: line 15 px, caps on rows 3..=11, pill 19 px: already centred, stays so
+        assert_eq!(pill_text_top(20, 19, 3, 11), 22);
+        // a half pixel left over goes up
+        assert_eq!(pill_text_top(0, 20, 3, 11), 2);
+        // a pill smaller than the line still centres (top may be above the pill)
+        assert_eq!(pill_text_top(10, 8, 3, 11), 6);
+    }
+
+    #[test]
+    fn ink_row_scan() {
+        let ink = [false, false, true, true, false, true, false];
+        assert_eq!(ink_rows(7, |y| ink[y as usize]), Some((2, 5)));
+        assert_eq!(ink_rows(3, |_| false), None);
+        assert_eq!(ink_rows(0, |_| true), None);
+    }
+
+    #[test]
+    fn renaming_a_tag_everywhere() {
+        let mut ps = vec![tagged("a", &["Gaming", "Android"]), tagged("b", &["gaming"]), tagged("c", &["Tools"]), tagged("d", &[])];
+        assert_eq!(rename_tag(&mut ps, "GAMING", "Games"), 2);
+        assert_eq!(ps[0].tags, vec!["Android", "Games"]);
+        assert_eq!(ps[1].tags, vec!["Games"]);
+        assert_eq!(ps[2].tags, vec!["Tools"]); // untouched
+        assert!(ps[3].tags.is_empty());
+        // nothing left to rename
+        assert_eq!(rename_tag(&mut ps, "gaming", "Games"), 0);
+        // only the case changes
+        assert_eq!(rename_tag(&mut ps, "games", "GAMES"), 2);
+        assert_eq!(ps[1].tags, vec!["GAMES"]);
+        // merging into an existing tag: no duplicates, one spelling everywhere
+        let mut ps = vec![tagged("a", &["Gaming", "games"]), tagged("b", &["Games"]), tagged("c", &["Gaming"])];
+        assert_eq!(rename_tag(&mut ps, "Gaming", "Games"), 2); // "b" already had exactly "Games"
+        assert_eq!(ps.iter().map(|p| p.tags.clone()).collect::<Vec<_>>(), vec![vec!["Games"], vec!["Games"], vec!["Games"]]);
+        // the new name is cleaned; an empty one changes nothing
+        let mut ps = vec![tagged("a", &["x"])];
+        assert_eq!(rename_tag(&mut ps, "x", "  New,  name "), 1);
+        assert_eq!(ps[0].tags, vec!["New name"]);
+        assert_eq!(rename_tag(&mut ps, "new name", " , "), 0);
+        assert_eq!(ps[0].tags, vec!["New name"]);
+    }
+
+    #[test]
+    fn renaming_updates_a_tag_search() {
+        assert_eq!(rename_in_query("gaming", "Gaming", "Games"), "Games");
+        assert_eq!(rename_in_query("Android ,  GAMING", "gaming", "Games"), "Android, Games");
+        assert_eq!(rename_in_query("gam", "gaming", "Games"), "gam"); // a partial term is left alone
+        assert_eq!(rename_in_query("", "gaming", "Games"), "");
+    }
+
+    #[test]
+    fn picked_tag_colours() {
+        let mut picked = std::collections::BTreeMap::new();
+        let auto = tag_color("Gaming");
+        assert_eq!(tag_slot("Gaming", &picked), auto);
+        set_tag_color(&mut picked, "Gaming", Some(10));
+        assert_eq!(tag_slot("gaming", &picked), 10); // any case
+        assert_eq!(tag_slot("GAMING", &picked), 10);
+        set_tag_color(&mut picked, "gaming", None);
+        assert_eq!(tag_slot("Gaming", &picked), auto);
+        set_tag_color(&mut picked, "x", Some(99)); // not a colour: back to automatic
+        assert!(picked.is_empty());
+        // automatic colours stay within the first TAG_COLORS (existing tags keep their colour)
+        assert!(["a", "b", "c", "dual screen", "zz"].iter().all(|t| tag_color(t) < TAG_COLORS));
+        assert_eq!(TAG_COLOR_NAMES.len(), 12);
+    }
+
+    #[test]
+    fn colours_follow_a_rename_and_survive_saving() {
+        let mut picked = std::collections::BTreeMap::new();
+        set_tag_color(&mut picked, "Gaming", Some(2));
+        move_tag_color(&mut picked, "Gaming", "Games", false);
+        assert_eq!(picked.get("games"), Some(&2));
+        assert!(!picked.contains_key("gaming"));
+        // merged into a tag with its own colour: that colour wins
+        set_tag_color(&mut picked, "Tools", Some(5));
+        move_tag_color(&mut picked, "Games", "Tools", true);
+        assert_eq!(picked.get("tools"), Some(&5));
+        assert!(!picked.contains_key("games"));
+        // merged into a tag without a colour: the old colour carries over
+        set_tag_color(&mut picked, "Old", Some(7));
+        move_tag_color(&mut picked, "Old", "Plain", true);
+        assert_eq!(picked.get("plain"), Some(&7));
+        // case-only rename: nothing moves
+        move_tag_color(&mut picked, "Plain", "PLAIN", false);
+        assert_eq!(picked.get("plain"), Some(&7));
+
+        let mut d = Data::default();
+        d.settings.tag_colors = picked.clone();
+        let text = data_to_json(&d);
+        assert_eq!(parse_data(&text).unwrap().settings.tag_colors, picked);
+        assert!(!data_to_json(&Data::default()).contains("tag_colors"));
+        // untrusted values are dropped, keys cleaned
+        let raw = r#"{"settings": {"tag_colors": {" Mixed  Case ": 3, "bad": 12, "neg": -1, "str": "2", "": 1}}}"#;
+        let got = parse_data(raw).unwrap().settings.tag_colors;
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![("mixed case".to_string(), 3)]);
+    }
+
+    #[test]
+    fn swatch_shape() {
+        let (w, h) = (20, 10);
+        let c = pill_coverage(w, h);
+        assert_eq!(c.len(), w * h);
+        assert_eq!(c[0], 0); // corner: outside
+        assert_eq!(c[5 * w + 10], 255); // middle: inside
+        assert!(c[w + 1] > 0 && c[w + 1] < 255); // on the curve of a rounded end: partly covered (smooth edge)
+        assert_eq!(c[5 * w + 3], c[5 * w + w - 4]); // left and right ends match
+    }
+
+    #[test]
+    fn update_highlight_setting() {
+        assert_eq!(update_color_index(""), 0);
+        assert_eq!(UPDATE_COLOR_NAMES[0], "Green"); // the default
+        assert_eq!(update_color_index("Yellow"), 1);
+        assert_eq!(update_color_index(" BLUE "), 2);
+        assert_eq!(update_color_index("nonsense"), 0);
+        assert_eq!(clean_update_color("Green"), "");
+        assert_eq!(clean_update_color("Purple"), "purple");
+        assert_eq!(clean_update_color("???"), "");
+        for n in UPDATE_COLOR_NAMES {
+            assert_eq!(update_color_index(clean_update_color(n)), update_color_index(n));
+        }
+        // stored only when not the default, read back, cleaned when wrong
+        assert!(!data_to_json(&Data::default()).contains("update_color"));
+        let mut d = Data::default();
+        d.settings.update_color = clean_update_color("Teal").to_string();
+        assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.update_color, "teal");
+        assert_eq!(parse_data(r#"{"settings": {"update_color": "Orange"}}"#).unwrap().settings.update_color, "orange");
+        assert_eq!(parse_data(r#"{"settings": {"update_color": "chartreuse"}}"#).unwrap().settings.update_color, "");
+        assert_eq!(parse_data(r#"{"settings": {"update_color": 5}}"#).unwrap().settings.update_color, "");
+    }
+
+    #[test]
+    fn import_combines_tags_and_brings_colours() {
+        let mut mine = vec![tagged("a", &["Gaming"]), tagged("b", &[])];
+        let theirs = vec![tagged("a", &["gaming", "Android"]), tagged("b", &["Tools"]), tagged("c", &["New"])];
+        assert_eq!(merge_tags_from(&mut mine, &theirs), 2);
+        assert_eq!(mine[0].tags, vec!["Android", "Gaming"]); // my spelling kept, theirs added
+        assert_eq!(mine[1].tags, vec!["Tools"]);
+        assert_eq!(merge_tags_from(&mut mine, &theirs), 0); // nothing new the second time
+        assert_eq!(merge_projects(&mut mine, theirs), 1); // "c" is new
+
+        let mut colors = std::collections::BTreeMap::new();
+        set_tag_color(&mut colors, "Gaming", Some(4));
+        set_tag_color(&mut colors, "Unused", Some(1));
+        let v = build_export(&mine, &colors, "2026-11-28T00:00:00");
+        let got = parse_import_colors(&v);
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![("gaming".to_string(), 4)]); // only tags in the export
+        assert!(build_export(&mine, &Default::default(), "x").get("tag_colors").is_none());
+        // the export still imports as a project list
+        assert_eq!(parse_import(&v).unwrap().0.len(), 3);
+
+        let mut mine_c = std::collections::BTreeMap::new();
+        set_tag_color(&mut mine_c, "gaming", Some(0));
+        let mut inc = std::collections::BTreeMap::new();
+        set_tag_color(&mut inc, "gaming", Some(4));
+        set_tag_color(&mut inc, "tools", Some(2));
+        assert_eq!(merge_tag_colors(&mut mine_c, &inc, false), 1); // merge: only the missing one
+        assert_eq!(mine_c.get("gaming"), Some(&0));
+        assert_eq!(merge_tag_colors(&mut mine_c, &inc, true), 1); // replace: theirs win
+        assert_eq!(mine_c.get("gaming"), Some(&4));
+    }
+
+    #[test]
+    fn deleting_a_tag_everywhere() {
+        let mut ps = vec![tagged("a", &["Gaming", "Android"]), tagged("b", &["gaming"]), tagged("c", &["Tools"])];
+        assert_eq!(delete_tag(&mut ps, "GAMING"), 2);
+        assert_eq!(ps[0].tags, vec!["Android"]);
+        assert!(ps[1].tags.is_empty());
+        assert_eq!(ps[2].tags, vec!["Tools"]);
+        assert_eq!(delete_tag(&mut ps, "gaming"), 0);
+        assert_eq!(remove_from_query("Android, gaming", "Gaming"), "Android");
+        assert_eq!(remove_from_query("gaming", "Gaming"), "");
+        assert_eq!(remove_from_query("gam", "Gaming"), "gam");
+    }
+
+    #[test]
+    fn tag_update_counts() {
+        let mut a = tagged("a", &["Gaming", "Android"]);
+        a.latest = Some(rel(2, "v2", "2026-01-01"));
+        a.seen_id = Some(Id::Int(1)); // has an update
+        let b = tagged("b", &["gaming"]);
+        let got = all_tags_with_updates(&[a, b]);
+        assert_eq!(got, vec![("Android".to_string(), 1, 1), ("Gaming".to_string(), 2, 1)]);
+    }
+
+    #[test]
+    fn topics_are_stored_and_refreshed() {
+        let raw = json!({"owner": "o", "repo": "r", "topics": ["Rust", "game-engine", 5, ""]});
+        let p = normalize_project(&raw).unwrap();
+        assert_eq!(p.topics, vec!["game-engine", "Rust"]);
+        assert!(serde_json::to_value(proj("o", "x")).unwrap().get("topics").is_none());
+        assert_eq!(topics_from(Some(&json!(["b", "a"]))), vec!["a", "b"]);
+        assert!(topics_from(Some(&json!("x"))).is_empty());
+        // star sync: new projects carry topics; existing ones get theirs refreshed
+        let star = |full: &str, topics: &[&str]| RepoInfo { owner: full.split('/').next().unwrap().into(), repo: full.split('/').nth(1).unwrap().into(), title: String::new(), description: String::new(), html_url: String::new(), host: None, kind: None, topics: topics.iter().map(|t| t.to_string()).collect() };
+        let mut existing = vec![proj("o", "old")];
+        let starred = vec![star("o/old", &["cli"]), star("o/new", &["emulator"])];
+        let plan = plan_star_sync(&existing, &starred);
+        assert_eq!(plan.new[0].topics, vec!["emulator"]);
+        assert_eq!(refresh_topics(&mut existing, &starred), 1);
+        assert_eq!(existing[0].topics, vec!["cli"]);
+        assert_eq!(refresh_topics(&mut existing, &starred), 0);
+    }
+
+    #[test]
+    fn search_mode_and_topic_settings_roundtrip() {
+        let mut d = Data::default();
+        assert!(!data_to_json(&d).contains("search_tags"));
+        d.settings.search_tags = true;
+        d.settings.topics_as_tags = true;
+        let back = parse_data(&data_to_json(&d)).unwrap().settings;
+        assert!(back.search_tags && back.topics_as_tags);
+        assert!(!parse_data(r#"{"settings": {"search_tags": "yes"}}"#).unwrap().settings.search_tags);
+    }
+
+    #[test]
+    fn repo_topics_from_api_answers() {
+        let net = MockNet::new(Err(GitHubError::Other("no feed".into())))
+            .on("/repos/o/r", Ok(json!({"full_name": "o/r", "name": "r", "topics": ["emulator", "rust"]})));
+        assert_eq!(fetch_repo_info(&net, "o", "r", "").unwrap().topics, vec!["emulator", "rust"]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v2.6: token storage, unknown fields, min_version, renames, duplicates, auto-tag rules
+// ---------------------------------------------------------------------------
+mod v26 {
+    use super::*;
+
+    fn p(owner: &str, repo: &str, desc: &str) -> Project {
+        normalize_project(&json!({"owner": owner, "repo": repo, "description": desc})).unwrap()
+    }
+
+    fn with_url(mut p: Project, url: &str, date: &str) -> Project {
+        p.latest = Some(Release { id: Id::Int(1), tag: "v1".into(), name: String::new(), published_at: date.into(), url: url.into(), prerelease: false, source: "feed".into() });
+        p
+    }
+
+    #[test]
+    fn base64_round_trip() {
+        for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+            assert_eq!(base64_decode(&base64_encode(s.as_bytes())).unwrap(), s.as_bytes());
+        }
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(base64_decode(&base64_encode(&bytes)).unwrap(), bytes);
+        assert_eq!(base64_decode("Zm9v!"), None);
+        assert_eq!(base64_decode("Z"), None);
+    }
+
+    #[test]
+    fn token_never_written_in_plain_text() {
+        let mut d = Data::default();
+        d.settings.token = "github_pat_secret".into();
+        d.settings.token_protected = base64_encode(b"blob");
+        let text = data_to_json(&d);
+        assert!(!text.contains("github_pat_secret"));
+        assert!(text.contains("\"token_protected\": \"YmxvYg==\""));
+        // an old file with a plain token is still read (the GUI then saves it encrypted)
+        let old = parse_data(r#"{"settings": {"token": "abc"}, "projects": []}"#).unwrap();
+        assert_eq!(old.settings.token, "abc");
+        assert!(old.settings.token_protected.is_empty());
+        let back = parse_data(&text).unwrap();
+        assert_eq!(back.settings.token_protected, "YmxvYg==");
+        assert!(back.settings.token.is_empty());
+        // junk in token_protected is dropped
+        assert!(parse_data(r#"{"settings": {"token_protected": "not base64!"}}"#).unwrap().settings.token_protected.is_empty());
+    }
+
+    #[test]
+    fn unknown_fields_survive_a_round_trip() {
+        let text = r#"{
+            "min_version": "2.6.0", "future_top": [1, 2],
+            "settings": {"theme": "dark", "future_setting": {"a": true}},
+            "projects": [{"owner": "o", "repo": "r", "future_flag": true, "notes": "hello",
+                          "latest": {"id": 1, "tag": "v1", "url": "https://github.com/o/r/releases/tag/v1"}}]
+        }"#;
+        let d = parse_data(text).unwrap();
+        assert_eq!(d.projects[0].extra.get("future_flag"), Some(&json!(true)));
+        assert_eq!(d.projects[0].extra.get("notes"), Some(&json!("hello")));
+        assert!(!d.projects[0].extra.contains_key("owner"));
+        assert_eq!(d.settings.extra.get("future_setting"), Some(&json!({"a": true})));
+        assert_eq!(d.extra.get("future_top"), Some(&json!([1, 2])));
+        let again = parse_data(&data_to_json(&d)).unwrap();
+        assert_eq!(again.projects, d.projects);
+        assert_eq!(again.settings.extra, d.settings.extra);
+        assert_eq!(again.extra, d.extra);
+        // known fields never end up in `extra` (no duplicate keys when written)
+        let v: Value = serde_json::from_str(&data_to_json(&d)).unwrap();
+        assert_eq!(v["projects"][0]["owner"], json!("o"));
+        assert_eq!(v["min_version"], json!(DATA_MIN_VERSION));
+    }
+
+    #[test]
+    fn unknown_fields_are_capped() {
+        let mut o = serde_json::Map::new();
+        o.insert("owner".into(), json!("o"));
+        o.insert("repo".into(), json!("r"));
+        for i in 0..60 {
+            o.insert(format!("k{}", i), json!(i));
+        }
+        assert!(normalize_project(&Value::Object(o)).unwrap().extra.is_empty());
+        let big = normalize_project(&json!({"owner": "o", "repo": "r", "blob": "x".repeat(40_000)})).unwrap();
+        assert!(big.extra.is_empty());
+    }
+
+    #[test]
+    fn min_version_decides_who_may_save() {
+        assert!(can_save("", "2.6.0"));
+        assert!(can_save("2.6.0", "2.6.0"));
+        assert!(can_save("2.6.0", "2.10.0"));
+        assert!(!can_save("2.7.0", "2.6.0"));
+        assert!(!can_save("3.0.0", "2.99.99"));
+        assert!(can_save("v2.5", "2.5.0"));
+        // this version must be able to save what it writes itself
+        assert!(can_save(DATA_MIN_VERSION, APP_VERSION));
+        let d = parse_data(r#"{"min_version": "9.0.0", "projects": []}"#).unwrap();
+        assert_eq!(d.file_min_version, "9.0.0");
+        assert!(!can_save(&d.file_min_version, APP_VERSION));
+    }
+
+    #[test]
+    fn renamed_repositories_are_moved() {
+        let mut list = vec![
+            with_url(p("Old", "Name", ""), "https://github.com/New/Better/releases/tag/v1", "2026-01-01"),
+            with_url(p("a", "b", ""), "https://github.com/A/B/releases/tag/v1", "2026-01-01"), // case only
+            with_url(p("x", "y", ""), "https://github.com/z/w/releases/tag/v1", "2026-01-01"),
+            p("z", "w", ""),
+        ];
+        assert_eq!(renamed_target(&list[0]), Some(("New".into(), "Better".into())));
+        assert_eq!(renamed_target(&list[1]), None);
+        let moved = fix_renames(&mut list);
+        assert_eq!(moved, vec![("Old/Name".to_string(), "New/Better".to_string())]);
+        assert_eq!((list[0].owner.as_str(), list[0].repo.as_str(), list[0].title.as_str()), ("New", "Better", "Better"));
+        assert_eq!(list[0].html_url, "https://github.com/New/Better");
+        // x/y points at z/w, which is listed: not moved, but a duplicate
+        assert_eq!(list[2].owner, "x");
+        assert_eq!(find_duplicates(&list, &[]), vec![vec![2, 3]]);
+        // other hosts are never moved
+        let mut gl = normalize_project(&json!({"owner": "o", "repo": "r", "host": "gitlab.com", "kind": "gitlab"})).unwrap();
+        gl = with_url(gl, "https://gitlab.com/x/y/-/releases/v1", "2026-01-01");
+        assert_eq!(renamed_target(&gl), None);
+    }
+
+    #[test]
+    fn duplicates_by_name_and_description() {
+        let desc = "Bloodborne running natively on Windows 10/11 with a launcher";
+        let list = vec![
+            p("a", "bloodborne_pc", desc),
+            p("b", "Bloodborne_PC", "something else entirely, long enough to count"),
+            p("c", "other", desc),
+            p("d", "unique", "short"),
+            p("e", "unique2", "short"),
+        ];
+        assert_eq!(find_duplicates(&list, &[]), vec![vec![0, 1, 2]]);
+        // short descriptions do not count
+        assert!(find_duplicates(&list[3..], &[]).is_empty());
+        // "Not duplicates"
+        let mut ign = Vec::new();
+        assert_eq!(ignore_duplicates(&mut ign, &["a/bloodborne_pc".into(), "b/bloodborne_pc".into(), "c/other".into()]), 3);
+        assert_eq!(ignore_duplicates(&mut ign, &["c/other".into(), "a/bloodborne_pc".into()]), 0);
+        assert!(find_duplicates(&list, &ign).is_empty());
+        assert_eq!(normalize_dup_ignored(Some(&json!(ign.clone()))), ign);
+        assert_eq!(normalize_dup_ignored(Some(&json!(["B|A", "nopipe", "|x"]))), vec!["a|b".to_string()]);
+        // the filter and the grouped order
+        let shown = filter_matches_with(&list, "", "duplicate", false, &[]);
+        assert_eq!(shown, vec![true, true, true, false, false]);
+        assert_eq!(duplicate_order(&[vec![0, 2], vec![1, 3]], &[3, 2, 1, 0]), vec![3, 1, 2, 0]);
+    }
+
+    #[test]
+    fn merging_duplicates() {
+        let mut a = with_url(p("old", "game", ""), "https://github.com/new/game/releases/tag/v1", "2026-01-01");
+        a.tags = vec!["Games".into()];
+        a.favorite = true;
+        a.custom_name = Some("My Game".into());
+        let mut b = with_url(p("new", "game", ""), "https://github.com/new/game/releases/tag/v1", "2026-01-01");
+        b.tags = vec!["Port".into()];
+        b.starred = true;
+        let mut list = vec![a, b, p("x", "y", "")];
+        let (kept, removed) = merge_duplicates(&mut list, &["old/game".into(), "new/game".into()]).unwrap();
+        assert_eq!(kept, "new/game"); // the one the release link points at
+        assert_eq!(removed, vec!["old/game".to_string()]);
+        assert_eq!(list.len(), 2);
+        let k = list.iter().find(|p| p.owner == "new").unwrap();
+        assert_eq!(k.tags, vec!["Games".to_string(), "Port".to_string()]);
+        assert!(k.favorite);
+        assert!(!k.starred); // one of them was added by hand
+        assert_eq!(k.custom_name.as_deref(), Some("My Game"));
+        assert!(merge_duplicates(&mut list, &["x/y".into()]).is_none());
+        // without a link: the newest release wins
+        let mut l2 = vec![with_url(p("a", "r", ""), "https://github.com/a/r/x", "2026-01-01"), with_url(p("b", "r", ""), "https://github.com/b/r/x", "2026-05-01")];
+        assert_eq!(merge_duplicates(&mut l2, &["a/r".into(), "b/r".into()]).unwrap().0, "b/r");
+        // the user's choice wins
+        let mut l3 = vec![with_url(p("a", "r", ""), "https://github.com/a/r/x", "2026-01-01"), with_url(p("b", "r", ""), "https://github.com/b/r/x", "2026-05-01")];
+        assert_eq!(merge_duplicates_keeping(&mut l3, &["a/r".into(), "b/r".into()], Some("A/R")).unwrap().0, "a/r");
+    }
+
+    #[test]
+    fn rules_text_round_trip_and_errors() {
+        let text = "# comment\nPort, Games: Recomp*, static recompilation , native port\n\nDual Screen: dual screen, AYN Thor\nbad line\nTag:\n: words";
+        let (rules, errors) = parse_rules_text(text);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].tags, vec!["Games".to_string(), "Port".to_string()]);
+        assert_eq!(rules[0].words, vec!["recomp*".to_string(), "static recompilation".into(), "native port".into()]);
+        assert_eq!(errors.len(), 3);
+        assert!(errors[0].starts_with("Line 5:"));
+        let again = parse_rules_text(&rules_to_text(&rules)).0;
+        assert_eq!(again, rules);
+        // stored as JSON and read back
+        let mut d = Data::default();
+        d.settings.tag_rules = rules.clone();
+        assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.tag_rules, rules);
+        assert!(normalize_rules(Some(&json!([{"tags": [], "words": ["x"]}, {"tags": ["A"], "words": []}, "junk"]))).is_empty());
+    }
+
+    #[test]
+    fn rules_match_whole_words_and_prefixes() {
+        let rules = parse_rules_text("Port, Games: recomp*, native port\nDual Screen: dual screen, ayn thor\nAI: ai").0;
+        let mut a = p("o", "DQ9Recompiled", "Static recompilation of Dragon Quest IX");
+        a.topics = vec!["dual-screen".into()];
+        assert_eq!(rule_tags_for(&a, &rules), vec!["Dual Screen".to_string(), "Games".into(), "Port".into()]);
+        // camel-case repository names are split into words
+        assert_eq!(rule_tags_for(&p("o", "GSRecomp", ""), &rules), vec!["Games".to_string(), "Port".into()]);
+        // whole words only: "ai" does not match "Ukraine" or "detail"
+        assert!(rule_tags_for(&p("o", "r", "Detailed maps of Ukraine"), &rules).is_empty());
+        assert_eq!(rule_tags_for(&p("o", "r", "An AI tool"), &rules), vec!["AI".to_string()]);
+        // punctuation counts as a space
+        assert_eq!(rule_tags_for(&p("o", "r", "For the AYN-Thor."), &rules), vec!["Dual Screen".to_string()]);
+        // tags already there (any case) are not offered again; apply keeps the project's own tags
+        let mut b = p("o", "r", "a native port");
+        b.tags = vec!["games".into(), "Mine".into()];
+        assert_eq!(rule_tags_for(&b, &rules), vec!["Port".to_string()]);
+        assert!(apply_rules(&mut b, &rules));
+        assert_eq!(b.tags, vec!["games".to_string(), "Mine".into(), "Port".into()]);
+        assert!(!apply_rules(&mut b, &rules));
+        let plan = plan_rules(&[p("o", "x", "native port"), p("o", "y", "nothing")], &rules);
+        assert_eq!(plan, vec![(0, vec!["Games".to_string(), "Port".into()])]);
     }
 }

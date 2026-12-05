@@ -9,6 +9,13 @@ use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fmt;
 
+mod tags;
+pub use tags::*;
+mod rules;
+pub use rules::*;
+mod dupes;
+pub use dupes::*;
+
 pub const APP_NAME: &str = "GitHub Release Tracker";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/santosasarno-code/github-release-tracker-rs";
@@ -18,7 +25,10 @@ pub const MAX_PROJECTS: usize = 2000;
 pub const MAX_STAR_PAGES: usize = 50;
 pub const MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_CUSTOM_NAME: usize = 80;
-pub const SORTABLE: [&str; 5] = ["name", "repo", "source", "published", "status"];
+pub const SORTABLE: [&str; 6] = ["name", "repo", "source", "published", "status", "tags"];
+/// At most this many tags per project, each at most MAX_TAG_LEN characters.
+pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG_LEN: usize = 30;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -124,6 +134,43 @@ pub struct Project {
     /// Starred by the user. Only written when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub favorite: bool,
+    /// User-defined tags, cleaned and sorted A-Z (any case). Only written when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The repository's own topics on its host (GitHub topics, GitLab / Gitea topics), offered as
+    /// tag suggestions. Only written when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<String>,
+    /// Fields this version does not know (written by a newer version), kept as they were so that
+    /// saving the file never drops them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// The project fields this version reads; anything else goes to `Project::extra`.
+const PROJECT_KEYS: [&str; 19] = [
+    "owner", "repo", "host", "kind", "title", "description", "html_url", "include_prereleases", "fmt", "latest",
+    "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics",
+];
+/// The settings this version reads; anything else goes to `Settings::extra`.
+const SETTINGS_KEYS: [&str; 16] = [
+    "token", "token_protected", "check_on_launch", "theme", "sort_col", "sort_asc", "github_user", "last_sync",
+    "search_tags", "topics_as_tags", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
+];
+/// Unknown fields kept per object: at most this many, and at most this many bytes of JSON in all
+/// (an imported file cannot make the list huge).
+const MAX_EXTRA_KEYS: usize = 50;
+const MAX_EXTRA_BYTES: usize = 32 * 1024;
+
+/// The fields of `o` that are not in `known`, within the limits above (none if over them).
+pub fn unknown_fields(o: &serde_json::Map<String, Value>, known: &[&str]) -> serde_json::Map<String, Value> {
+    let extra: serde_json::Map<String, Value> = o.iter().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let size = serde_json::to_string(&extra).map_or(usize::MAX, |t| t.len());
+    if extra.len() > MAX_EXTRA_KEYS || size > MAX_EXTRA_BYTES {
+        serde_json::Map::new()
+    } else {
+        extra
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -183,7 +230,13 @@ pub fn fit_window(win: &WindowState, monitors: &[(i32, i32, i32, i32)], min_w: i
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
+    /// The token in plain text, in memory only. On disk it is `token_protected` (encrypted for the
+    /// Windows account by the GUI); a plain `"token"` in an older file is read once and then dropped.
+    #[serde(skip_serializing)]
     pub token: String,
+    /// The token encrypted with Windows DPAPI (current user), base64. Written by the GUI.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token_protected: String,
     pub check_on_launch: bool,
     pub theme: String, // "light" | "dark" | ""
     pub sort_col: String,
@@ -194,26 +247,122 @@ pub struct Settings {
     /// Local time ("YYYY-MM-DDTHH:MM:SS") of the last finished star sync or full update check.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_sync: String,
+    /// Colours picked for tags: lowercase tag -> palette slot (see TAG_COLOR_NAMES). Tags not
+    /// listed get an automatic colour.
+    /// The search box searches tags only (the *Search: Tags* button), remembered between starts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub search_tags: bool,
+    /// Give newly added projects (by hand or by Sync stars) their topics as tags.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub topics_as_tags: bool,
+    /// Background of rows with an update: one of UPDATE_COLOR_NAMES in lowercase; "" = Green (the default).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub update_color: String,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tag_colors: std::collections::BTreeMap<String, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// Auto-tag rules: projects whose text matches a rule's words get its tags (see rules.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tag_rules: Vec<TagRule>,
+    /// Pairs of projects marked "Not duplicates" ("key1|key2", keys sorted); see dupes.rs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dup_ignored: Vec<String>,
+    /// Settings this version does not know, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), window: None }
+        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, update_color: String::new(), tag_colors: Default::default(), window: None }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Data {
+    /// The oldest version that may save this file without losing anything. Always written as
+    /// DATA_MIN_VERSION; a version older than the value it reads must not save (see `can_save`).
+    pub min_version: String,
     pub settings: Settings,
     pub projects: Vec<Project>,
+    /// Top-level fields this version does not know, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+    /// The `min_version` found in the file when it was read ("" if none). Not written.
+    #[serde(skip)]
+    pub file_min_version: String,
 }
+
+/// What `min_version` says in files written by this version. Raise it only when the file format
+/// changes so that an older version (2.6.0 or later) would damage it by saving.
+pub const DATA_MIN_VERSION: &str = "2.6.0";
 
 impl Default for Data {
     fn default() -> Self {
-        Data { settings: Settings::default(), projects: Vec::new() }
+        Data { min_version: DATA_MIN_VERSION.to_string(), settings: Settings::default(), projects: Vec::new(), extra: Default::default(), file_min_version: String::new() }
     }
+}
+
+/// "2.10.1" -> (2, 10, 1); missing or odd parts count as 0.
+fn version_parts(v: &str) -> (u64, u64, u64) {
+    let mut it = v.trim().trim_start_matches('v').split('.').map(|x| x.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+/// May this version (`app`) save a file whose `min_version` is `file_min`? ("" = no requirement.)
+pub fn can_save(file_min: &str, app: &str) -> bool {
+    file_min.trim().is_empty() || version_parts(app) >= version_parts(file_min)
+}
+
+/// Standard base64 (with padding), for the encrypted token.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Decodes standard base64 (padding optional); None for anything else.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let t = text.trim().trim_end_matches('=').as_bytes();
+    if t.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(t.len() * 3 / 4);
+    for c in t.chunks(4) {
+        let mut n = 0u32;
+        for (i, &b) in c.iter().enumerate() {
+            n |= val(b)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if c.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if c.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -475,13 +624,14 @@ pub fn status_kind(p: &Project) -> &'static str {
 }
 
 /// Choices of the status filter: (value, menu text). "all" shows everything.
-pub const STATUS_FILTERS: [(&str, &str); 6] = [
+pub const STATUS_FILTERS: [(&str, &str); 7] = [
     ("all", "All projects"),
     ("favorite", "\u{2605} Favorites"),
     ("update", "Updates available"),
     ("error", "Errors"),
     ("ok", "Up to date"),
     ("none", "No releases"),
+    ("duplicate", "Possible duplicates"),
 ];
 
 /// Menu text of a status filter value ("All projects" for anything unknown).
@@ -489,16 +639,66 @@ pub fn status_filter_text(kind: &str) -> &'static str {
     STATUS_FILTERS.iter().find(|f| f.0 == kind).map_or(STATUS_FILTERS[0].1, |f| f.1)
 }
 
+/// Text of the *Show:* button for a filter value: the status filters, "untagged" and "tag:<name>".
+pub fn filter_kind_text(kind: &str) -> String {
+    if kind == "untagged" {
+        return "No tags".to_string();
+    }
+    if let Some(t) = kind.strip_prefix("tag:") {
+        let short: String = t.chars().take(16).collect();
+        let more = if t.chars().count() > 16 { "\u{2026}" } else { "" };
+        return format!("Tag: {}{}", short, more);
+    }
+    status_filter_text(kind).to_string()
+}
+
 /// Which projects (by index, in their current order) match the search text and the status
-/// filter. Every word of the search text must appear (any case) in the project name or the
-/// repository address, so "emu rom" finds "Emu Roms" and "owner/emu-roms". Only decides what is
-/// shown; nothing is changed.
+/// filter. Every word of the search text must appear (any case) in the project name, the
+/// repository address, the source or a tag, so "emu rom" finds "Emu Roms" and "owner/emu-roms".
+/// A word written `tag:name` only matches projects that have exactly that tag (any case). The
+/// filter value can also be "untagged" or "tag:<name>". Only decides what is shown; nothing is
+/// changed.
 pub fn filter_matches(projects: &[Project], query: &str, kind: &str) -> Vec<bool> {
+    filter_matches_mode(projects, query, kind, false)
+}
+
+/// Like `filter_matches`; with `tags_only` the search text is a comma-separated list of tags and
+/// only tags are searched (every term must match one of the project's tags).
+pub fn filter_matches_mode(projects: &[Project], query: &str, kind: &str, tags_only: bool) -> Vec<bool> {
+    filter_matches_with(projects, query, kind, tags_only, &[])
+}
+
+/// Like `filter_matches_mode`; `ignored` are the "Not duplicates" pairs, for the filter value
+/// "duplicate" (projects in a group of possible duplicates, see dupes.rs).
+pub fn filter_matches_with(projects: &[Project], query: &str, kind: &str, tags_only: bool, ignored: &[String]) -> Vec<bool> {
+    if kind == "duplicate" {
+        let mut dup = vec![false; projects.len()];
+        for i in find_duplicates(projects, ignored).into_iter().flatten() {
+            dup[i] = true;
+        }
+        let rest = filter_matches_with(projects, query, "all", tags_only, ignored);
+        return dup.into_iter().zip(rest).map(|(a, b)| a && b).collect();
+    }
+    if tags_only {
+        let terms = tag_terms(query);
+        let known: std::collections::HashSet<String> = projects.iter().flat_map(|p| p.tags.iter().map(|t| t.to_lowercase())).collect();
+        let by_kind = filter_matches_with(projects, "", kind, false, &[]);
+        return projects.iter().zip(by_kind).map(|(p, ok)| ok && terms.iter().all(|t| tag_term_matches(p, t, &known))).collect();
+    }
     let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+    let kind_tag = kind.strip_prefix("tag:").map(|t| t.to_lowercase());
     projects
         .iter()
         .map(|p| {
-            if kind == "favorite" {
+            if let Some(t) = &kind_tag {
+                if !has_tag(p, t) {
+                    return false;
+                }
+            } else if kind == "untagged" {
+                if !p.tags.is_empty() {
+                    return false;
+                }
+            } else if kind == "favorite" {
                 if !p.favorite {
                     return false;
                 }
@@ -508,8 +708,11 @@ pub fn filter_matches(projects: &[Project], query: &str, kind: &str) -> Vec<bool
             if terms.is_empty() {
                 return true;
             }
-            let hay = format!("{} {} {}", display_name(p), repo_label(p), source_label(p)).to_lowercase();
-            terms.iter().all(|t| hay.contains(t.as_str()))
+            let hay = format!("{} {} {} {}", display_name(p), repo_label(p), source_label(p), p.tags.join(" ")).to_lowercase();
+            terms.iter().all(|t| match t.strip_prefix("tag:") {
+                Some(tag) if !tag.is_empty() => has_tag(p, tag),
+                _ => hay.contains(t.as_str()),
+            })
         })
         .collect()
 }
@@ -563,6 +766,36 @@ pub fn apply_result(p: &mut Project, latest: Option<Release>, err: Option<String
     p.latest = latest;
     p.fmt = Some(2);
 }
+
+// ---------------------------------------------------------------------------
+// Highlight of rows with an update
+// ---------------------------------------------------------------------------
+/// Highlight colours for rows with an update (the GUI holds the actual colours, per theme).
+/// The first one is the default.
+pub const UPDATE_COLOR_NAMES: [&str; 9] = ["Green", "Yellow", "Blue", "Teal", "Purple", "Pink", "Orange", "Red", "Grey"];
+
+/// Index into UPDATE_COLOR_NAMES of a stored setting ("" or anything unknown = 0, Green).
+pub fn update_color_index(setting: &str) -> usize {
+    UPDATE_COLOR_NAMES.iter().position(|n| n.eq_ignore_ascii_case(setting.trim())).unwrap_or(0)
+}
+
+/// How a highlight choice is stored: "" for the default (Green), else the lowercase name.
+pub fn clean_update_color(name: &str) -> &'static str {
+    match update_color_index(name) {
+        0 => "",
+        i => match UPDATE_COLOR_NAMES[i] {
+            "Yellow" => "yellow",
+            "Blue" => "blue",
+            "Teal" => "teal",
+            "Purple" => "purple",
+            "Pink" => "pink",
+            "Orange" => "orange",
+            "Red" => "red",
+            _ => "grey",
+        },
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // Normalizing untrusted input
@@ -671,6 +904,12 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
         custom_name: if custom.is_empty() { None } else { Some(custom) },
         starred: o.get("starred").map_or(false, truthy),
         favorite: o.get("favorite") == Some(&Value::Bool(true)),
+        tags: match o.get("tags") {
+            Some(Value::Array(a)) => clean_tags(a.iter().filter_map(|t| t.as_str())),
+            _ => Vec::new(),
+        },
+        topics: topics_from(o.get("topics")),
+        extra: unknown_fields(o, &PROJECT_KEYS),
     };
     let base = project_base(&p);
     p.html_url = safe_url(o.get("html_url").and_then(|u| u.as_str()), &base, &repo_page(&p));
@@ -698,6 +937,29 @@ pub fn parse_import(raw: &Value) -> Option<(Vec<Project>, usize)> {
     Some((out, skipped))
 }
 
+/// For incoming projects that are already listed, add their tags to the listed ones (an import
+/// never drops tags). Returns how many listed projects got new tags.
+pub fn merge_tags_from(existing: &mut [Project], incoming: &[Project]) -> usize {
+    let by_key: std::collections::HashMap<String, &Project> = incoming.iter().map(|p| (project_key(p), p)).collect();
+    let mut changed = 0;
+    for p in existing.iter_mut() {
+        if let Some(inc) = by_key.get(&project_key(p)) {
+            if inc.tags.is_empty() {
+                continue;
+            }
+            let merged = clean_tags(p.tags.iter().chain(inc.tags.iter()).map(|t| t.as_str()));
+            if merged != p.tags {
+                p.tags = merged;
+                changed += 1;
+            }
+            if p.topics.is_empty() && !inc.topics.is_empty() {
+                p.topics = inc.topics.clone();
+            }
+        }
+    }
+    changed
+}
+
 /// Add incoming projects that are not already listed. Returns how many were added.
 pub fn merge_projects(existing: &mut Vec<Project>, incoming: Vec<Project>) -> usize {
     let mut keys: std::collections::HashSet<String> = existing.iter().map(project_key).collect();
@@ -711,9 +973,34 @@ pub fn merge_projects(existing: &mut Vec<Project>, incoming: Vec<Project>) -> us
     added
 }
 
-/// Export payload. The access token is deliberately never included.
-pub fn build_export(projects: &[Project], now: &str) -> Value {
-    json!({ "app": APP_NAME, "format": 2, "exported_at": now, "projects": projects })
+/// Export payload: the projects, and the colours picked for the tags they use. The access token
+/// (and every other setting) is deliberately never included.
+pub fn build_export(projects: &[Project], tag_colors: &std::collections::BTreeMap<String, usize>, now: &str) -> Value {
+    let used: std::collections::HashSet<String> = projects.iter().flat_map(|p| p.tags.iter().map(|t| t.to_lowercase())).collect();
+    let colors: std::collections::BTreeMap<&String, &usize> = tag_colors.iter().filter(|(k, _)| used.contains(*k)).collect();
+    if colors.is_empty() {
+        json!({ "app": APP_NAME, "format": 2, "exported_at": now, "projects": projects })
+    } else {
+        json!({ "app": APP_NAME, "format": 2, "exported_at": now, "tag_colors": colors, "projects": projects })
+    }
+}
+
+/// Tag colours in an imported file (from `build_export`); empty if there are none.
+pub fn parse_import_colors(raw: &Value) -> std::collections::BTreeMap<String, usize> {
+    normalize_tag_colors(raw.get("tag_colors"))
+}
+
+/// Take tag colours from an import. `overwrite` false: only tags without a colour of their own get
+/// one; true: the file's colours win. Returns how many colours were set.
+pub fn merge_tag_colors(mine: &mut std::collections::BTreeMap<String, usize>, incoming: &std::collections::BTreeMap<String, usize>, overwrite: bool) -> usize {
+    let mut n = 0;
+    for (k, &v) in incoming {
+        if (overwrite || !mine.contains_key(k)) && mine.get(k) != Some(&v) {
+            mine.insert(k.clone(), v);
+            n += 1;
+        }
+    }
+    n
 }
 
 // ---------------------------------------------------------------------------
@@ -728,9 +1015,16 @@ pub fn parse_data(text: &str) -> Option<Data> {
             return None;
         }
     }
-    let mut data = Data::default();
+    let mut data = Data { file_min_version: str_field(obj.get("min_version"), 20), extra: unknown_fields(obj, &["min_version", "settings", "projects"]), ..Data::default() };
     if let Some(s) = obj.get("settings").and_then(|s| s.as_object()) {
+        data.settings.extra = unknown_fields(s, &SETTINGS_KEYS);
         data.settings.token = str_field(s.get("token"), 200);
+        let protected = str_field(s.get("token_protected"), 8000);
+        if base64_decode(&protected).is_some() {
+            data.settings.token_protected = protected;
+        }
+        data.settings.tag_rules = normalize_rules(s.get("tag_rules"));
+        data.settings.dup_ignored = normalize_dup_ignored(s.get("dup_ignored"));
         data.settings.check_on_launch = s.get("check_on_launch").map_or(true, truthy);
         data.settings.theme = match s.get("theme").and_then(|t| t.as_str()) {
             Some(t @ ("light" | "dark")) => t.to_string(),
@@ -744,6 +1038,10 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.github_user = clean_user(&str_field(s.get("github_user"), 100)).unwrap_or_default();
         data.settings.last_sync = str_field(s.get("last_sync"), 19);
         data.settings.window = normalize_window(s.get("window"));
+        data.settings.tag_colors = normalize_tag_colors(s.get("tag_colors"));
+        data.settings.search_tags = s.get("search_tags") == Some(&Value::Bool(true));
+        data.settings.topics_as_tags = s.get("topics_as_tags") == Some(&Value::Bool(true));
+        data.settings.update_color = s.get("update_color").and_then(|v| v.as_str()).map(|c| clean_update_color(c).to_string()).unwrap_or_default();
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
     Some(data)
@@ -819,6 +1117,20 @@ pub fn sort_order(projects: &[Project], col: &str, asc: bool) -> Vec<usize> {
             });
             idx.sort_by(|&a, &b| dir(source_key(&projects[a]).cmp(&source_key(&projects[b]))));
         }
+        // A-Z by the tags (the first tag decides, then the next ...); untagged projects always
+        // come last, A-Z by name.
+        "tags" => {
+            let tag_key = |p: &Project| p.tags.iter().map(|t| t.to_lowercase()).collect::<Vec<_>>();
+            let name_key = |p: &Project| (title_key(p), project_key(p));
+            let (mut tagged, mut untagged): (Vec<usize>, Vec<usize>) = idx.into_iter().partition(|&i| !projects[i].tags.is_empty());
+            tagged.sort_by(|&a, &b| {
+                let (pa, pb) = (&projects[a], &projects[b]);
+                dir(tag_key(pa).cmp(&tag_key(pb))).then_with(|| name_key(pa).cmp(&name_key(pb)))
+            });
+            untagged.sort_by(|&a, &b| name_key(&projects[a]).cmp(&name_key(&projects[b])));
+            tagged.extend(untagged);
+            idx = tagged;
+        }
         "published" => {
             let (mut dated, mut undated): (Vec<usize>, Vec<usize>) = idx.into_iter().partition(|&i| !published(&projects[i]).is_empty());
             dated.sort_by(|&a, &b| {
@@ -855,7 +1167,7 @@ fn release_from_api(r: &Value) -> Release {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RepoInfo {
     pub owner: String,
     pub repo: String,
@@ -864,6 +1176,16 @@ pub struct RepoInfo {
     pub html_url: String,
     pub host: Option<String>,
     pub kind: Option<String>,
+    /// The repository's topics (cleaned like tags).
+    pub topics: Vec<String>,
+}
+
+/// Topics from an API answer (a JSON list of strings), cleaned like tags.
+pub fn topics_from(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::Array(a)) => clean_tags(a.iter().filter_map(|t| t.as_str())),
+        _ => Vec::new(),
+    }
 }
 
 pub fn fetch_repo_info(net: &dyn Net, owner: &str, repo: &str, token: &str) -> Result<RepoInfo, GitHubError> {
@@ -879,6 +1201,7 @@ pub fn fetch_repo_info(net: &dyn Net, owner: &str, repo: &str, token: &str) -> R
         repo: rr,
         host: None,
         kind: None,
+        topics: topics_from(d.get("topics")),
     })
 }
 
@@ -1231,6 +1554,10 @@ fn host_info(net: &dyn Net, base: &str, host: &str, kind: &str, path: &[String])
         repo,
         host: Some(host.to_string()),
         kind: Some(kind.to_string()),
+        topics: {
+            let t = topics_from(d.get("topics"));
+            if t.is_empty() { topics_from(d.get("tag_list")) } else { t }
+        },
     })
 }
 
@@ -1338,8 +1665,9 @@ pub fn fetch_latest_for(net: &dyn Net, host: &str, kind: Option<&str>, owner: &s
 // ---------------------------------------------------------------------------
 // Column layout (pixels at 96 DPI; the GUI scales them)
 // ---------------------------------------------------------------------------
-pub const COL_BASE: [i32; 7] = [230, 250, 125, 150, 125, 260, 140];
-pub const COL_MIN: [i32; 7] = [120, 120, 95, 90, 115, 120, 110];
+/// Project, Repository, Source, Current release, Published, Status, Last checked, Tags.
+pub const COL_BASE: [i32; 8] = [220, 220, 110, 140, 120, 240, 130, 150];
+pub const COL_MIN: [i32; 8] = [120, 120, 95, 90, 115, 120, 110, 80];
 
 /// Column widths for `avail` pixels, proportional to the preferred widths. Wider than the preferred
 /// total: all grow by the same ratio; narrower: each shrinks toward its minimum at the same rate.
@@ -1402,6 +1730,7 @@ fn repo_info_from_api(r: &Value) -> Option<RepoInfo> {
         title: if s("name").is_empty() { repo.clone() } else { s("name") },
         description: s("description"),
         html_url: safe_github_url(r.get("html_url").and_then(|v| v.as_str()), &format!("https://github.com/{}/{}", owner, repo)),
+        topics: topics_from(r.get("topics")),
         owner,
         repo,
         host: None,
@@ -1458,7 +1787,7 @@ pub fn plan_star_sync(existing: &[Project], starred: &[RepoInfo]) -> StarSync {
         }
         let raw = json!({
             "owner": r.owner, "repo": r.repo, "title": r.title, "description": r.description,
-            "html_url": r.html_url, "include_prereleases": true, "starred": true,
+            "html_url": r.html_url, "include_prereleases": true, "starred": true, "topics": r.topics,
         });
         // fmt and seen_id stay empty: the first check takes the current release as the baseline,
         // so a fresh sync does not flag every repository as "Update available".
@@ -1467,6 +1796,22 @@ pub fn plan_star_sync(existing: &[Project], starred: &[RepoInfo]) -> StarSync {
         }
     }
     plan
+}
+
+/// Store the topics from a star sync on the projects already in the list (topics change over
+/// time). Returns how many projects got different topics.
+pub fn refresh_topics(existing: &mut [Project], starred: &[RepoInfo]) -> usize {
+    let by_key: std::collections::HashMap<String, &Vec<String>> = starred.iter().map(|r| (format!("{}/{}", r.owner, r.repo).to_lowercase(), &r.topics)).collect();
+    let mut changed = 0;
+    for p in existing.iter_mut() {
+        if let Some(t) = by_key.get(&project_key(p)) {
+            if p.topics != **t {
+                p.topics = (*t).clone();
+                changed += 1;
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

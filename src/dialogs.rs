@@ -1,15 +1,15 @@
-//! Settings and About windows (small modal windows, themed like the main window).
+//! Settings, About and Edit tags windows (small modal windows, themed like the main window).
 
-use crate::ui::{make_font, App};
+use crate::ui::{make_font, tag_chip_colors, update_colors, App, COLOR_AUTO};
 use crate::winutil::*;
 use github_release_tracker::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const ID_TOKEN: i32 = 301;
@@ -24,6 +24,14 @@ const ID_LINK: i32 = 403;
 const ID_ICON: i32 = 404;
 const ID_HEAD: i32 = 405;
 const ID_USER: i32 = 307;
+const ID_TAGS: i32 = 501;
+const ID_ADDTAG: i32 = 502;
+const ID_NEWTAG: i32 = 503;
+const ID_UPDCOLOR: i32 = 308;
+const ID_TOPICS: i32 = 310;
+const ID_RULESBTN: i32 = 311;
+const ID_RULES: i32 = 601;
+const ID_RULESAPPLY: i32 = 602;
 
 struct Dlg {
     app: *const App,
@@ -31,6 +39,25 @@ struct Dlg {
     save: Cell<bool>,
     brush: Cell<HBRUSH>,
     field: Cell<HBRUSH>,
+    /// Tag window: the pills, where they are drawn (pill, its ✕), and where the first row starts.
+    tags: RefCell<Vec<String>>,
+    chips: RefCell<Vec<(RECT, RECT)>>,
+    chips_top: Cell<i32>,
+    /// Index of the pill under the mouse (-1: none); it gets an outline.
+    hover: Cell<isize>,
+    /// Settings: the update highlight picked (index into UPDATE_COLOR_NAMES), saved with Save.
+    upd: Cell<usize>,
+    /// Tag window: topics offered as one-click tags, and where their pills are drawn (with the
+    /// topic each one adds); `sugg_top` is where their label goes (0: no suggestions shown).
+    topics: RefCell<Vec<String>>,
+    sugg: RefCell<Vec<(RECT, String)>>,
+    sugg_top: Cell<i32>,
+}
+
+impl Dlg {
+    fn new(app: &App) -> Dlg {
+        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0) }
+    }
 }
 
 fn register(app: &App) {
@@ -66,9 +93,16 @@ fn user_frame(app: &App) -> RECT {
     RECT { left: app.s(14), top: app.s(170), right: app.s(14 + 412), bottom: app.s(170 + 26) }
 }
 
-/// (edit control id, its frame) for every rounded input box of the Settings window.
-fn frames(app: &App) -> [(i32, RECT); 2] {
-    [(ID_TOKEN, token_frame(app)), (ID_USER, user_frame(app))]
+/// (edit control id, its frame) for every rounded input box (Settings and the tag window; a box
+/// that is not in the current window is skipped by the callers). The tag box sits where the token
+/// box sits in Settings, a little taller (it holds the Enter button).
+fn frames(app: &App) -> [(i32, RECT); 5] {
+    [(ID_TOKEN, token_frame(app)), (ID_USER, user_frame(app)), (ID_TAGS, tags_frame(app)), (ID_NEWTAG, token_frame(app)), (ID_RULES, rules_frame(app))]
+}
+
+/// Outer rounded frame of the big text box in the Tag rules window.
+fn rules_frame(app: &App) -> RECT {
+    RECT { left: app.s(14), top: app.s(58), right: app.s(14 + 572), bottom: app.s(58 + 300) }
 }
 
 unsafe fn child(dlg: HWND, app: &App, class: &str, text: &str, style: u32, ex: u32, id: i32, x: i32, y: i32, wd: i32, h: i32) -> HWND {
@@ -124,8 +158,8 @@ unsafe fn run_modal(parent: HWND, dlg: HWND, st: &Dlg, app: &App) {
 pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
-        let st = Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()) };
-        let dlg = make_dialog(app, parent, "Settings", 440, 292, &st);
+        let st = Dlg::new(app);
+        let dlg = make_dialog(app, parent, "Settings", 440, 348, &st);
         if dlg.is_null() {
             return;
         }
@@ -139,7 +173,7 @@ pub fn show_settings(app: &App) {
         SendMessageW(edit, EM_SETLIMIT, 200, 0);
         child(
             dlg, app, "STATIC",
-            "Not needed for normal use: releases are read from GitHub's public feed. A token only helps if the feed is blocked or for stable-only mode. It is stored in plain text in projects.json and is never written to exported files.",
+            "Not needed for normal use: releases are read from GitHub's public feed. A token only helps if the feed is blocked or for stable-only mode. It is stored encrypted for your Windows account (it cannot be read on another PC or account) and is never written to exported files.",
             SS_LEFT as u32, 0, ID_NOTE, 14, 68, 412, 74,
         );
         child(dlg, app, "STATIC", "GitHub username for Sync stars (blank = the token's owner)", SS_LEFT as u32, 0, 308, 14, 148, 412, 18);
@@ -148,9 +182,17 @@ pub fn show_settings(app: &App) {
         SendMessageW(user_edit, EM_SETLIMIT, 100, 0);
         let cb = child(dlg, app, "BUTTON", "Sync stars and check for updates when the app starts", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_LAUNCH, 14, 204, 412, 22);
         SendMessageW(cb, BM_SETCHECK, if launch { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 248, 84, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 248, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 248, 84, 28);
+        let tcb = child(dlg, app, "BUTTON", "Tag new projects with their topics (GitHub, GitLab, Gitea)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_TOPICS, 14, 228, 412, 22);
+        let topics_on = app.data.borrow().settings.topics_as_tags;
+        SendMessageW(tcb, BM_SETCHECK, if topics_on { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
+        // highlight of rows with an update: a button that opens a menu of colours
+        st.upd.set(update_color_index(&app.data.borrow().settings.update_color));
+        child(dlg, app, "STATIC", "Highlight for projects with an update:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 258, 240, 28);
+        child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", UPDATE_COLOR_NAMES[st.upd.get()]), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_UPDCOLOR, 426 - 140, 258, 140, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 304, 84, 28);
+        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 14 + 84 + 8, 304, 100, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 304, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 304, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -165,9 +207,61 @@ unsafe fn run_modal_keep(parent: HWND, dlg: HWND, st: &Dlg, app: &App, _edit: HW
     run_modal(parent, dlg, st, app);
 }
 
+/// What the rules box shows when there are no rules yet.
+const RULES_EXAMPLE: &str = "# One rule per line:   Tags: words\n# Examples (remove the # in front to use one):\n# Port, Games: recomp*, static recompilation, native port\n# Dual Screen: dual screen, dualscreen, ayn thor";
+
+/// The Tag rules window: edit the auto-tag rules as text, save them, or apply them to every
+/// project (after a preview).
+pub fn show_rules(app: &App, parent: HWND) {
+    unsafe {
+        let st = Dlg::new(app);
+        let dlg = make_dialog(app, parent, "Tag rules", 600, 470, &st);
+        if dlg.is_null() {
+            return;
+        }
+        child(
+            dlg, app, "STATIC",
+            "Projects whose name, description or topics contain one of the words get the tags. One rule per line: tags, a colon, then the words (both separated by commas).",
+            SS_LEFT | 0x80, 0, 300, 14, 12, 572, 40,
+        );
+        let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_WANTRETURN as u32, 0, ID_RULES, 22, 64, 556, 288);
+        SendMessageW(edit, EM_SETLIMIT, 200_000, 0);
+        let rules = app.data.borrow().settings.tag_rules.clone();
+        let text = if rules.is_empty() { RULES_EXAMPLE.to_string() } else { rules_to_text(&rules) };
+        SetWindowTextW(edit, w(&text.replace('\n', "\r\n")).as_ptr());
+        child(
+            dlg, app, "STATIC",
+            "Words match whole words in any case; punctuation counts as a space, and a * at the end matches the start of a word (recomp* finds recompiled). Rules tag projects you add or star-sync from now on, and only ever add tags. Lines starting with # are ignored.",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 366, 572, 54,
+        );
+        child(dlg, app, "BUTTON", "Apply to all projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESAPPLY, 14, 428, 170, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_SAVE, 586 - 84 - 8 - 84, 428, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 586 - 84, 428, 84, 28);
+        SetFocus(edit);
+        run_modal(parent, dlg, &st, app);
+    }
+}
+
+/// The rules typed in the Tag rules window, or None (after saying what is wrong) if a line cannot
+/// be read.
+unsafe fn typed_rules(hwnd: HWND) -> Option<Vec<TagRule>> {
+    let (rules, errors) = parse_rules_text(&text_of(GetDlgItem(hwnd, ID_RULES)));
+    if errors.is_empty() {
+        return Some(rules);
+    }
+    let more = if errors.len() > 10 { format!("\n... and {} more", errors.len() - 10) } else { String::new() };
+    let text = format!(
+        "Some lines could not be read:\n\n{}{}\n\nWrite each rule as   Tags: words   for example\nPort, Games: recomp*, native port",
+        errors.iter().take(10).cloned().collect::<Vec<_>>().join("\n"), more
+    );
+    message_box(hwnd, &text, MB_OK | MB_ICONERROR);
+    SetFocus(GetDlgItem(hwnd, ID_RULES));
+    None
+}
+
 pub fn show_about(app: &App, parent: HWND) {
     unsafe {
-        let st = Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()) };
+        let st = Dlg::new(app);
         // The address is long: measure it (font and DPI as they are now) and widen the window if needed.
         let hdc = GetDC(parent);
         let url_px = app.text_width(hdc, REPO_URL);
@@ -193,6 +287,249 @@ pub fn show_about(app: &App, parent: HWND) {
         child(dlg, app, "BUTTON", "Copy version", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_COPYVER, cw - 16 - 84 - 8 - 96, 168, 96, 28);
         child(dlg, app, "BUTTON", "Close", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_CLOSE, cw - 16 - 84, 168, 84, 28);
         run_modal(parent, dlg, &st, app);
+    }
+}
+
+/// The Rename tag window: a box holding the tag's name. Returns the new name on Save (cleaned and
+/// not empty), None on Cancel. `count` is how many projects carry the tag.
+pub fn show_rename_tag(app: &App, old: &str, count: usize) -> Option<String> {
+    unsafe {
+        let parent = app.hwnd.get();
+        let st = Dlg::new(app);
+        let dlg = make_dialog(app, parent, "Rename tag", 440, 168, &st);
+        if dlg.is_null() {
+            return None;
+        }
+        let head: String = old.chars().take(40).collect();
+        let used = format!("{} project{}", count, if count == 1 { "" } else { "s" });
+        child(dlg, app, "STATIC", &format!("New name for the tag \"{}\" (used by {}):", head, used), SS_LEFT | SS_ENDELLIPSIS | 0x80, 0, 500, 14, 14, 412, 18);
+        let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_NEWTAG, 22, 40, 396, 18);
+        SendMessageW(edit, EM_SETLIMIT, MAX_TAG_LEN * 2, 0);
+        SetWindowTextW(edit, w(old).as_ptr());
+        child(
+            dlg, app, "STATIC",
+            "Every project with this tag gets the new name. If you pick the name of a tag that already exists, the two tags are merged into one.",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 70, 412, 40,
+        );
+        child(dlg, app, "BUTTON", "Rename", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 124, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 124, 84, 28);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1); // all selected: typing replaces the old name
+        run_modal(parent, dlg, &st, app);
+        if st.save.get() { st.tags.borrow().first().cloned() } else { None }
+    }
+}
+
+/// The tag window. Type a tag (or several, with commas) and press Enter or the Enter button: it
+/// becomes a pill below the box. The ✕ on a pill takes it away again. `initial` are the pills to
+/// start with, `count` how many projects are being edited, `known` every tag in use (a reminder).
+/// Returns the pills on Save, None on Cancel.
+pub fn show_tags(app: &App, title: &str, initial: &[String], count: usize, known: &[(String, usize)], topics: &[String]) -> Option<Vec<String>> {
+    unsafe {
+        let parent = app.hwnd.get();
+        let st = Dlg::new(app);
+        *st.tags.borrow_mut() = initial.to_vec();
+        *st.topics.borrow_mut() = topics.to_vec();
+        let dlg = make_dialog(app, parent, "Edit tags", DLG_W, 200, &st);
+        if dlg.is_null() {
+            return None;
+        }
+        let head: String = title.chars().take(70).collect();
+        child(dlg, app, "STATIC", &format!("{} (separate tags with commas)", head), SS_LEFT | SS_ENDELLIPSIS | 0x80 /* SS_NOPREFIX */, 0, 500, 14, 14, DLG_W - 28, 18);
+        let fr = tags_frame(app);
+        let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_TAGS, 22, 43, DLG_W - 28 - 16 - ENTER_W - 8, 18);
+        SendMessageW(edit, EM_SETLIMIT, MAX_TAGS * (MAX_TAG_LEN + 2), 0);
+        let cue = w("Type a tag, then press Enter");
+        SendMessageW(edit, EM_SETCUEBANNER, 0, cue.as_ptr() as isize);
+        // the Enter button sits inside the rounded box, on the right
+        let enter = child(dlg, app, "BUTTON", "Enter", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ADDTAG, 0, 0, ENTER_W, 24);
+        let bh = app.s(24);
+        MoveWindow(enter, fr.right - app.s(4) - app.s(ENTER_W), fr.top + (fr.bottom - fr.top - bh) / 2, app.s(ENTER_W), bh, 0);
+        let mut note = String::new();
+        if count > 1 {
+            note.push_str("Below are the tags all selected projects share. Tags you add go to all of them, tags you remove are removed from all of them; their other tags stay. ");
+        }
+        if known.is_empty() {
+            note.push_str("No tags in use yet. Example: Android, Gaming, Tools");
+        } else {
+            let mut list = String::new();
+            for (i, (t, _)) in known.iter().enumerate() {
+                if list.chars().count() + t.chars().count() > 160 {
+                    list.push_str(&format!(" and {} more", known.len() - i));
+                    break;
+                }
+                if i > 0 {
+                    list.push_str(", ");
+                }
+                list.push_str(t);
+            }
+            note.push_str(&format!("In use: {}", list));
+        }
+        note.push_str("
+Right-click a tag below to change its color.");
+        // the note wraps: measure how tall it is, so the pills start right below it
+        let hdc = GetDC(dlg);
+        let old = SelectObject(hdc, app.fonts.get().ui as HGDIOBJ);
+        let nw = w(&note);
+        let mut nr = RECT { left: 0, top: 0, right: app.s(DLG_W - 28), bottom: 0 };
+        DrawTextW(hdc, nw.as_ptr(), -1, &mut nr, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(hdc, old);
+        ReleaseDC(dlg, hdc);
+        let note_h = nr.bottom - nr.top;
+        let nh = CreateWindowExW(0, w("STATIC").as_ptr(), nw.as_ptr(), WS_CHILD | WS_VISIBLE | SS_LEFT | 0x80, app.s(14), fr.bottom + app.s(8), app.s(DLG_W - 28), note_h, dlg, ID_NOTE as usize as HMENU, app.hinst, null());
+        SendMessageW(nh, WM_SETFONT, app.fonts.get().ui as usize, 1);
+        st.chips_top.set(fr.bottom + app.s(8) + note_h + app.s(12));
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 0, 0, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 0, 0, 84, 28);
+        tags_relayout(dlg, &st, app);
+        SetFocus(edit);
+        run_modal(parent, dlg, &st, app);
+        if st.save.get() { Some(st.tags.borrow().clone()) } else { None }
+    }
+}
+
+/// Width of the tag window and of its Enter button (96-DPI units).
+const DLG_W: i32 = 440;
+const ENTER_W: i32 = 72;
+
+/// Outer rounded frame of the tag box (with the Enter button inside it).
+fn tags_frame(app: &App) -> RECT {
+    RECT { left: app.s(14), top: app.s(36), right: app.s(DLG_W - 14), bottom: app.s(36 + 32) }
+}
+
+/// Place the pills (wrapping onto more rows as needed), then the Save / Cancel buttons below them,
+/// and fit the window's height to it all.
+unsafe fn tags_relayout(dlg: HWND, st: &Dlg, app: &App) {
+    let (left, right) = (app.s(14), app.s(DLG_W - 14));
+    let (chip_h, gap, row_gap) = (app.s(26), app.s(6), app.s(8));
+    let xd = app.s(16); // the round ✕ button
+    let hdc = GetDC(dlg);
+    let mut rects = Vec::new();
+    let (mut x, mut y) = (left, st.chips_top.get());
+    for t in st.tags.borrow().iter() {
+        let wd = (app.s(10) + app.text_width(hdc, t) + app.s(6) + xd + app.s(5)).min(right - left);
+        if x > left && x + wd > right {
+            x = left;
+            y += chip_h + row_gap;
+        }
+        let chip = RECT { left: x, top: y, right: x + wd, bottom: y + chip_h };
+        let xr = RECT { left: chip.right - app.s(5) - xd, top: y + (chip_h - xd) / 2, right: chip.right - app.s(5), bottom: y + (chip_h - xd) / 2 + xd };
+        rects.push((chip, xr));
+        x += wd + gap;
+    }
+    // topics not yet used as tags: a label, then small "+ topic" pills that add them with one click
+    let have: Vec<String> = st.tags.borrow().iter().map(|t| t.to_lowercase()).collect();
+    let offer: Vec<String> = st.topics.borrow().iter().filter(|t| !have.contains(&t.to_lowercase())).cloned().collect();
+    let mut sugg = Vec::new();
+    let mut bottom = y + chip_h;
+    if offer.is_empty() {
+        st.sugg_top.set(0);
+    } else {
+        let label_top = bottom + app.s(16);
+        st.sugg_top.set(label_top);
+        let sh = app.s(24);
+        let (mut sx, mut sy) = (left, label_top + app.s(22));
+        for t in offer {
+            let wd = (app.text_width(hdc, &format!("+ {}", t)) + app.s(20)).min(right - left);
+            if sx > left && sx + wd > right {
+                sx = left;
+                sy += sh + app.s(6);
+            }
+            sugg.push((RECT { left: sx, top: sy, right: sx + wd, bottom: sy + sh }, t));
+            sx += wd + gap;
+        }
+        bottom = sy + sh;
+    }
+    ReleaseDC(dlg, hdc);
+    *st.chips.borrow_mut() = rects;
+    *st.sugg.borrow_mut() = sugg;
+    st.hover.set(-1); // the pills moved; the next mouse move finds the one under it
+    let buttons_top = bottom + app.s(18);
+    let (bw, bh) = (app.s(84), app.s(28));
+    MoveWindow(GetDlgItem(dlg, ID_CANCEL), right - bw, buttons_top, bw, bh, 1);
+    MoveWindow(GetDlgItem(dlg, ID_SAVE), right - bw - app.s(8) - bw, buttons_top, bw, bh, 1);
+    let mut rc = RECT { left: 0, top: 0, right: app.s(DLG_W), bottom: buttons_top + bh + app.s(14) };
+    AdjustWindowRectExForDpi(&mut rc, WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, WS_EX_DLGMODALFRAME, app.dpi.get());
+    SetWindowPos(dlg, null_mut(), 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(dlg, null(), 1);
+}
+
+/// Paint the pills of the tag window: tag text on the left, a round ✕ on the right.
+unsafe fn paint_tag_chips(hdc: HDC, st: &Dlg, app: &App) {
+    let p = app.pal();
+    let tags = st.tags.borrow();
+    let chips = st.chips.borrow();
+    let old_font = SelectObject(hdc, app.fonts.get().ui as HGDIOBJ);
+    SetBkMode(hdc, TRANSPARENT as i32);
+    if tags.is_empty() {
+        SetTextColor(hdc, p.sub_fg);
+        let t = w("No tags yet.");
+        let top = st.chips_top.get();
+        let mut r = RECT { left: app.s(14), top, right: app.s(DLG_W - 14), bottom: top + app.s(26) };
+        DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    for (i, (t, (chip, xr))) in tags.iter().zip(chips.iter()).enumerate() {
+        let (bg, fg) = tag_chip_colors(app.dark.get(), app.tag_slot(t));
+        // smooth pill with the round ✕ (a circle in the text colour, the cross in the pill colour);
+        // the pill under the mouse gets an outline
+        let outline = if st.hover.get() == i as isize { Some(app.hover_outline()) } else { None };
+        app.paint_pill(hdc, *chip, p.bg, bg, outline, Some((*xr, fg, bg)));
+        SelectObject(hdc, app.fonts.get().ui as HGDIOBJ);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        SetTextColor(hdc, fg);
+        app.draw_pill_text(hdc, t, chip.left + app.s(10), xr.left - app.s(6), *chip, DT_LEFT);
+    }
+    // topic suggestions: neutral outlined pills, "+ topic"
+    if st.sugg_top.get() > 0 {
+        SelectObject(hdc, app.fonts.get().ui as HGDIOBJ);
+        SetTextColor(hdc, p.sub_fg);
+        let label = w("Suggested from the project's topics (click to add):");
+        let top = st.sugg_top.get();
+        let mut lr = RECT { left: app.s(14), top, right: app.s(DLG_W - 14), bottom: top + app.s(18) };
+        DrawTextW(hdc, label.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        for (r, t) in st.sugg.borrow().iter() {
+            app.paint_pill(hdc, *r, p.bg, p.field, Some(p.border), None);
+            SelectObject(hdc, app.fonts.get().ui as HGDIOBJ);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, p.fg);
+            app.draw_pill_text(hdc, &format!("+ {}", t), r.left + app.s(10), r.right - app.s(10), *r, DT_CENTER);
+        }
+    }
+    SelectObject(hdc, old_font);
+}
+
+/// The tag box text becomes pills. False (and a message) if that would pass MAX_TAGS.
+unsafe fn add_typed_tags(dlg: HWND, st: &Dlg, app: &App) -> bool {
+    let edit = GetDlgItem(dlg, ID_TAGS);
+    let typed = parse_tags(&text_of(edit));
+    if typed.is_empty() {
+        SetWindowTextW(edit, w("").as_ptr());
+        return true;
+    }
+    let merged = {
+        let cur = st.tags.borrow();
+        // a new spelling of a tag that is already there replaces it
+        let mut all: Vec<&str> = typed.iter().map(|s| s.as_str()).collect();
+        all.extend(cur.iter().map(|s| s.as_str()));
+        let distinct: std::collections::HashSet<String> = all.iter().map(|s| s.to_lowercase()).collect();
+        if distinct.len() > MAX_TAGS {
+            None
+        } else {
+            Some(clean_tags(all))
+        }
+    };
+    match merged {
+        None => {
+            message_box(dlg, &format!("A project can have at most {} tags.", MAX_TAGS), MB_OK | MB_ICONINFORMATION);
+            false
+        }
+        Some(m) => {
+            *st.tags.borrow_mut() = m;
+            SetWindowTextW(edit, w("").as_ptr());
+            tags_relayout(dlg, st, app);
+            SetFocus(edit);
+            true
+        }
     }
 }
 
@@ -242,10 +579,83 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 DeleteObject(fill as HGDIOBJ);
                 DeleteObject(pen as HGDIOBJ);
             }
+            if !GetDlgItem(hwnd, ID_TAGS).is_null() {
+                paint_tag_chips(wp as HDC, st, app);
+            }
             1
+        }
+        WM_CONTEXTMENU => {
+            // right-click on a pill: pick its colour (applies to the tag everywhere, at once)
+            let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            if lp == -1 {
+                GetCursorPos(&mut pt);
+            }
+            let mut cpt = pt;
+            ScreenToClient(hwnd, &mut cpt);
+            let hit = st.chips.borrow().iter().position(|(c, _)| cpt.x >= c.left && cpt.x < c.right && cpt.y >= c.top && cpt.y < c.bottom);
+            let tag = hit.and_then(|i| st.tags.borrow().get(i).cloned());
+            if let Some(tag) = tag {
+                const BASE: u32 = 4000;
+                let (menu, swatches) = app.color_menu(&tag, BASE);
+                let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null()) as u32;
+                DestroyMenu(menu);
+                for b in swatches {
+                    DeleteObject(b as HGDIOBJ);
+                }
+                if (BASE..=BASE + COLOR_AUTO).contains(&cmd) {
+                    app.color_command(&tag, cmd - BASE);
+                    InvalidateRect(hwnd, null(), 1);
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            // outline the pill under the mouse (tag window only; Settings / About have no pills)
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let now = if msg == WM_MOUSELEAVE {
+                -1
+            } else {
+                st.chips.borrow().iter().position(|(c, _)| x >= c.left && x < c.right && y >= c.top && y < c.bottom).map_or(-1, |i| i as isize)
+            };
+            let before = st.hover.replace(now);
+            if before != now {
+                let chips = st.chips.borrow();
+                for i in [before, now] {
+                    if let Some((c, _)) = usize::try_from(i).ok().and_then(|i| chips.get(i)) {
+                        InvalidateRect(hwnd, c, 1);
+                    }
+                }
+                if now >= 0 {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    TrackMouseEvent(&mut t);
+                }
+            }
+            0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            // a topic suggestion becomes a tag
+            let topic = st.sugg.borrow().iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(_, t)| t.clone());
+            if let Some(t) = topic {
+                if st.tags.borrow().len() >= MAX_TAGS {
+                    message_box(hwnd, &format!("A project can have at most {} tags.", MAX_TAGS), MB_OK | MB_ICONINFORMATION);
+                } else {
+                    let merged = clean_tags(st.tags.borrow().iter().map(|s| s.as_str()).chain(std::iter::once(t.as_str())));
+                    *st.tags.borrow_mut() = merged;
+                    tags_relayout(hwnd, st, app);
+                }
+                SetFocus(GetDlgItem(hwnd, ID_TAGS));
+                return 0;
+            }
+            // the ✕ of a pill removes that tag
+            let hit = st.chips.borrow().iter().position(|(_, xr)| x >= xr.left - 2 && x <= xr.right + 2 && y >= xr.top - 2 && y <= xr.bottom + 2);
+            if let Some(i) = hit {
+                st.tags.borrow_mut().remove(i);
+                tags_relayout(hwnd, st, app);
+                SetFocus(GetDlgItem(hwnd, ID_TAGS));
+                return 0;
+            }
             for (id, fr) in frames(app) {
                 let edit = GetDlgItem(hwnd, id);
                 if !edit.is_null() && x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
@@ -276,18 +686,105 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 return 1;
             }
+            if wp as HWND == hwnd {
+                let mut pt: POINT = std::mem::zeroed();
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+                let on_x = st.chips.borrow().iter().any(|(_, xr)| pt.x >= xr.left - 2 && pt.x <= xr.right + 2 && pt.y >= xr.top - 2 && pt.y <= xr.bottom + 2);
+                let on_topic = st.sugg.borrow().iter().any(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
+                if on_x || on_topic {
+                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                    return 1;
+                }
+            }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_COMMAND => {
             let id = loword(wp) as i32;
-            if (id == ID_TOKEN || id == ID_USER) && (hiword(wp) == EN_SETFOCUS as u32 || hiword(wp) == EN_KILLFOCUS as u32) {
-                let fr = if id == ID_TOKEN { token_frame(app) } else { user_frame(app) };
-                InvalidateRect(hwnd, &fr, 1);
+            if hiword(wp) == EN_SETFOCUS || hiword(wp) == EN_KILLFOCUS {
+                if let Some((_, fr)) = frames(app).iter().find(|f| f.0 == id) {
+                    InvalidateRect(hwnd, fr, 1);
+                }
             }
             match id {
+                // Enter key: with text in the box it adds the tags; in an empty box it saves
+                ID_SAVE | 1 if !GetDlgItem(hwnd, ID_NEWTAG).is_null() => {
+                    let name = clean_tag(&text_of(GetDlgItem(hwnd, ID_NEWTAG)));
+                    if name.is_empty() {
+                        message_box(hwnd, "Type the new name of the tag. (To take a tag off projects, use Edit tags.)", MB_OK | MB_ICONINFORMATION);
+                        SetFocus(GetDlgItem(hwnd, ID_NEWTAG));
+                        return 0;
+                    }
+                    *st.tags.borrow_mut() = vec![name];
+                    st.save.set(true);
+                    st.done.set(true);
+                }
+                ID_ADDTAG | 1 if !GetDlgItem(hwnd, ID_TAGS).is_null() && (id == ID_ADDTAG || !text_of(GetDlgItem(hwnd, ID_TAGS)).trim().is_empty()) => {
+                    add_typed_tags(hwnd, st, app);
+                }
+                ID_SAVE | 1 if !GetDlgItem(hwnd, ID_TAGS).is_null() => {
+                    // text still in the box (Enter not pressed) is kept too
+                    if add_typed_tags(hwnd, st, app) {
+                        st.save.set(true);
+                        st.done.set(true);
+                    }
+                }
+                ID_SAVE if !GetDlgItem(hwnd, ID_RULES).is_null() => {
+                    if let Some(rules) = typed_rules(hwnd) {
+                        let n = rules.len();
+                        app.data.borrow_mut().settings.tag_rules = rules;
+                        app.persist();
+                        app.set_status(&format!("Saved {} tag rule{}. They tag projects you add or star-sync from now on.", n, if n == 1 { "" } else { "s" }));
+                        st.save.set(true);
+                        st.done.set(true);
+                    }
+                }
+                ID_RULESAPPLY => {
+                    let rules = match typed_rules(hwnd) {
+                        Some(r) => r,
+                        None => return 0,
+                    };
+                    if rules.is_empty() {
+                        message_box(hwnd, "There are no rules yet. Write one per line, for example\nPort, Games: recomp*, native port", MB_OK | MB_ICONINFORMATION);
+                        return 0;
+                    }
+                    let (plan, lines) = {
+                        let d = app.data.borrow();
+                        let plan = plan_rules(&d.projects, &rules);
+                        let lines: Vec<String> = plan.iter().take(15).map(|(i, t)| format!("{}:  + {}", display_name(&d.projects[*i]), t.join(", + "))).collect();
+                        (plan, lines)
+                    };
+                    if plan.is_empty() {
+                        message_box(hwnd, "No project would get a new tag from these rules.", MB_OK | MB_ICONINFORMATION);
+                        return 0;
+                    }
+                    let added: usize = plan.iter().map(|(_, t)| t.len()).sum();
+                    let more = if plan.len() > 15 { format!("\n... and {} more", plan.len() - 15) } else { String::new() };
+                    let text = format!(
+                        "{} project{} would get {} new tag{}:\n\n{}{}\n\nApply them now? The rules are saved as well. No tag is removed.",
+                        plan.len(), if plan.len() == 1 { "" } else { "s" }, added, if added == 1 { "" } else { "s" }, lines.join("\n"), more
+                    );
+                    if message_box(hwnd, &text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+                        return 0;
+                    }
+                    {
+                        let mut d = app.data.borrow_mut();
+                        for p in d.projects.iter_mut() {
+                            apply_rules(p, &rules);
+                        }
+                        d.settings.tag_rules = rules;
+                    }
+                    app.persist();
+                    app.render();
+                    app.set_status(&format!("Tag rules applied: {} new tag{} on {} project{}.", added, if added == 1 { "" } else { "s" }, plan.len(), if plan.len() == 1 { "" } else { "s" }));
+                    st.save.set(true);
+                    st.done.set(true);
+                }
+                ID_RULESBTN => show_rules(app, hwnd),
                 ID_SAVE | 1 if !GetDlgItem(hwnd, ID_TOKEN).is_null() => {
                     let token = text_of(GetDlgItem(hwnd, ID_TOKEN)).trim().to_string();
                     let launch = SendMessageW(GetDlgItem(hwnd, ID_LAUNCH), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+                    let topics_on = SendMessageW(GetDlgItem(hwnd, ID_TOPICS), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     let typed_user = text_of(GetDlgItem(hwnd, ID_USER));
                     let user = if typed_user.trim().is_empty() {
                         String::new()
@@ -303,11 +800,14 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     };
                     {
                         let mut d = app.data.borrow_mut();
+                        d.settings.update_color = clean_update_color(UPDATE_COLOR_NAMES[st.upd.get()]).to_string();
                         d.settings.token = token.chars().take(200).collect();
                         d.settings.check_on_launch = launch;
+                        d.settings.topics_as_tags = topics_on;
                         d.settings.github_user = user;
                     }
                     app.persist();
+                    app.render(); // the update highlight may have changed
                     app.set_status("Settings saved.");
                     st.save.set(true);
                     st.done.set(true);
@@ -315,6 +815,37 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ID_CANCEL | 2 | ID_CLOSE => st.done.set(true),
                 1 => st.done.set(true), // Enter in About
                 ID_ABOUT => show_about(app, hwnd),
+                ID_UPDCOLOR => {
+                    // menu of highlight colours, each with a swatch in this theme's shade
+                    const BASE: u32 = 4100;
+                    let menu = CreatePopupMenu();
+                    let mut swatches = Vec::new();
+                    for (i, name) in UPDATE_COLOR_NAMES.iter().enumerate() {
+                        let text = if i == 0 { format!("{} (default)", name) } else { name.to_string() };
+                        AppendMenuW(menu, MF_STRING | if i == st.upd.get() { MF_CHECKED } else { 0 }, (BASE + i as u32) as usize, w(&text).as_ptr());
+                        let bmp = app.swatch_rgb(update_colors(app.dark.get(), i).0);
+                        if !bmp.is_null() {
+                            let mut mi: MENUITEMINFOW = std::mem::zeroed();
+                            mi.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                            mi.fMask = MIIM_BITMAP;
+                            mi.hbmpItem = bmp;
+                            SetMenuItemInfoW(menu, BASE + i as u32, 0, &mi);
+                            swatches.push(bmp);
+                        }
+                    }
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetWindowRect(GetDlgItem(hwnd, ID_UPDCOLOR), &mut rc);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.bottom, 0, hwnd, null()) as u32;
+                    DestroyMenu(menu);
+                    for b in swatches {
+                        DeleteObject(b as HGDIOBJ);
+                    }
+                    if cmd >= BASE && ((cmd - BASE) as usize) < UPDATE_COLOR_NAMES.len() {
+                        st.upd.set((cmd - BASE) as usize);
+                        let label = format!("{}  \u{25BE}", UPDATE_COLOR_NAMES[st.upd.get()]);
+                        SetWindowTextW(GetDlgItem(hwnd, ID_UPDCOLOR), w(&label).as_ptr());
+                    }
+                }
                 ID_COPYVER => {
                     let t = format!("{} v{}", APP_NAME, APP_VERSION);
                     copy_to_clipboard(hwnd, &t);
