@@ -312,6 +312,8 @@ pub struct App {
     /// The taskbar button's progress (created the first time it is needed).
     taskbar: RefCell<Option<Taskbar>>,
     taskbar_tried: Cell<bool>,
+    /// The mouse is over the Stop button (drawn red then).
+    stop_hot: Cell<bool>,
 }
 
 fn null_ctl() -> Ctl {
@@ -454,6 +456,7 @@ impl App {
             checking: RefCell::new(Default::default()),
             taskbar: RefCell::new(None),
             taskbar_tried: Cell::new(false),
+            stop_hot: Cell::new(false),
         }
     }
 
@@ -669,6 +672,7 @@ impl App {
                 mk("BUTTON", text, WS_TABSTOP | BS_OWNERDRAW as u32, 0, id);
             }
             ShowWindow(GetDlgItem(hwnd, ID_STOP), SW_HIDE); // only while a check or star sync runs
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(GetDlgItem(hwnd, ID_STOP), Some(stop_sub), 4, 0);
             let list = mk(
                 "SysListView32", "",
                 WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT as u32 | LVS_OWNERDATA as u32 | LVS_SHOWSELALWAYS as u32 | LVS_EDITLABELS as u32,
@@ -897,7 +901,8 @@ impl App {
             let kind_w = self.button_width(hdc, "Show: Updates available");
             let clear_w = self.button_width(hdc, "Clear");
             let count_w = self.text_width(hdc, "0000 of 0000") + self.s(8);
-            let stop_w = self.button_width(hdc, "Stop");
+            // a little smaller than the toolbar buttons: tighter padding, 22 px high
+            let stop_w = self.s(7 + 16 + 6 + 7) + self.text_width(hdc, "Stop");
             ReleaseDC(hwnd, hdc);
             // One batched move for every control: a single repaint pass instead of one per control.
             let mut batch = BeginDeferWindowPos(32);
@@ -952,7 +957,7 @@ impl App {
             // While a check or star sync runs: [status text] [progress bar] [Stop] [last sync] [theme]
             let mut status_right = sync_x - gap;
             if self.progress.get() != Prog::Off {
-                let stop_h = self.s(24);
+                let stop_h = self.s(22);
                 let stop_x = sync_x - gap - stop_w;
                 mv(GetDlgItem(hwnd, ID_STOP), stop_x, ch - status_h + (status_h - stop_h) / 2, stop_w, stop_h);
                 // the bar takes up to a fifth of the window, but leaves the status text room
@@ -1377,6 +1382,7 @@ impl App {
                     SetFocus(self.ctl.get().list);
                 }
                 EnableWindow(stop, 1);
+                self.stop_hot.set(false);
                 ShowWindow(stop, if pr == Prog::Off { SW_HIDE } else { SW_SHOWNA });
                 self.layout();
             }
@@ -2338,6 +2344,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         let hdc = dis.hDC;
         let rc = dis.rcItem;
         let flat = id == ID_THEME; // icon only, no box
+        let red = id == ID_STOP && !disabled && (self.stop_hot.get() || pressed);
         // corners first get the window background, then the rounded box (Windows 11 look)
         let back = CreateSolidBrush(p.bg);
         FillRect(hdc, &rc, back);
@@ -2352,6 +2359,18 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 SelectObject(hdc, op);
                 DeleteObject(fill as HGDIOBJ);
             }
+        } else if red {
+            // Stop under the mouse: red, like a window's close button (darker while pressed)
+            let color = hex(if pressed { 0x9f2016 } else { 0xc42b1c });
+            let fill = CreateSolidBrush(color);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let (ob, op) = (SelectObject(hdc, fill as HGDIOBJ), SelectObject(hdc, pen as HGDIOBJ));
+            let e = self.s(8);
+            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, e, e);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(fill as HGDIOBJ);
+            DeleteObject(pen as HGDIOBJ);
         } else {
             let fill = CreateSolidBrush(if pressed { p.btn_active } else { p.btn_bg });
             let pen = CreatePen(PS_SOLID, 1, if dis.itemState & ODS_FOCUS != 0 { p.sel_bg } else { p.border });
@@ -2364,7 +2383,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             DeleteObject(pen as HGDIOBJ);
         }
         SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, if disabled { p.none_fg } else { p.fg });
+        SetTextColor(hdc, if disabled { p.none_fg } else if red { hex(0xffffff) } else { p.fg });
         let f = self.fonts.get();
         let icon_w = self.s(16);
         let gap = if text.is_empty() { 0 } else { self.s(6) };
@@ -3222,6 +3241,28 @@ unsafe extern "system" fn list_sub(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
 }
 
 /// Subclass of the list's header: we paint it ourselves (dark / light colours, bold text, sort arrow).
+/// The Stop button: tracks the mouse so it can be drawn red while hovered.
+unsafe extern "system" fn stop_sub(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    let ap = APP.load(Ordering::SeqCst);
+    if !ap.is_null() {
+        let app = &*ap;
+        match msg {
+            WM_MOUSEMOVE if !app.stop_hot.get() => {
+                app.stop_hot.set(true);
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut t);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_MOUSELEAVE => {
+                app.stop_hot.set(false);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            _ => {}
+        }
+    }
+    windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp)
+}
+
 unsafe extern "system" fn header_sub(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     let ap = APP.load(Ordering::SeqCst);
     if !ap.is_null() {
