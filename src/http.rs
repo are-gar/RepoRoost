@@ -80,6 +80,10 @@ impl WinHttpNet {
     }
 
     fn get(&self, host: &str, port: u16, secure: bool, path: &str, headers: &str) -> Result<Response, GitHubError> {
+        self.request("GET", host, port, secure, path, headers)
+    }
+
+    fn request(&self, method: &str, host: &str, port: u16, secure: bool, path: &str, headers: &str) -> Result<Response, GitHubError> {
         if self.session.is_null() {
             return Err(GitHubError::Network("Network error: could not start WinHTTP.".into()));
         }
@@ -88,7 +92,7 @@ impl WinHttpNet {
             if conn.0.is_null() {
                 return Err(net_error(GetLastError()));
             }
-            let req = Handle(WinHttpOpenRequest(conn.0, w("GET").as_ptr(), w(path).as_ptr(), null(), null(), null_mut(), if secure { WINHTTP_FLAG_SECURE } else { 0 }));
+            let req = Handle(WinHttpOpenRequest(conn.0, w(method).as_ptr(), w(path).as_ptr(), null(), null(), null_mut(), if secure { WINHTTP_FLAG_SECURE } else { 0 }));
             if req.0.is_null() {
                 return Err(net_error(GetLastError()));
             }
@@ -188,6 +192,21 @@ impl Net for WinHttpNet {
     fn rate_remaining(&self) -> Option<i64> {
         let v = self.rate.load(Ordering::Relaxed);
         if v < 0 { None } else { Some(v) }
+    }
+
+    fn api_send(&self, method: &str, path: &str, token: &str) -> Result<u32, GitHubError> {
+        if method != "PUT" && method != "DELETE" {
+            return Err(GitHubError::Other("Not supported.".into()));
+        }
+        let headers = format!(
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: GitHubReleaseTracker\r\nContent-Length: 0\r\nAuthorization: Bearer {}\r\n",
+            token
+        );
+        let r = self.request(method, "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers)?;
+        if let Some(n) = r.remaining.as_deref().and_then(|s| s.trim().parse::<i64>().ok()) {
+            self.rate.store(n, Ordering::Relaxed);
+        }
+        Ok(r.status)
     }
 }
 

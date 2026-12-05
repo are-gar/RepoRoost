@@ -73,11 +73,13 @@ struct MockNet {
     calls: RefCell<Vec<String>>,
     rate: Cell<Option<i64>>,
     urls: RefCell<Vec<(String, Result<Value, GitHubError>)>>,
+    /// Status answered to PUT / DELETE (api_send).
+    send_status: Cell<u32>,
 }
 
 impl MockNet {
     fn new(feed: Result<String, GitHubError>) -> Self {
-        MockNet { feed, api: RefCell::new(vec![]), calls: RefCell::new(vec![]), rate: Cell::new(None), urls: RefCell::new(vec![]) }
+        MockNet { feed, api: RefCell::new(vec![]), calls: RefCell::new(vec![]), rate: Cell::new(None), urls: RefCell::new(vec![]), send_status: Cell::new(204) }
     }
     fn on(self, prefix: &str, r: Result<Value, GitHubError>) -> Self {
         self.api.borrow_mut().push((prefix.to_string(), r));
@@ -91,6 +93,10 @@ impl MockNet {
 }
 
 impl Net for MockNet {
+    fn api_send(&self, method: &str, path: &str, _t: &str) -> Result<u32, GitHubError> {
+        self.calls.borrow_mut().push(format!("{} {}", method, path));
+        Ok(self.send_status.get())
+    }
     fn api_get(&self, path: &str, _t: &str) -> Result<Value, GitHubError> {
         self.calls.borrow_mut().push(path.to_string());
         for (p, r) in self.api.borrow().iter() {
@@ -1457,5 +1463,62 @@ mod remove_tag {
         assert!(list[1].tags.is_empty());
         assert_eq!(list[2].tags, vec!["Games".to_string()]); // not selected: untouched
         assert_eq!(remove_tag_from(&mut list, &["o/a".into()], "Games"), 0);
+    }
+}
+
+mod star_sync {
+    use super::*;
+
+    #[test]
+    fn star_and_unstar_requests() {
+        let net = MockNet::new(Err(GitHubError::not_found()));
+        assert!(set_star(&net, "o", "r", "tok", true).is_ok());
+        assert!(set_star(&net, "o", "r", "tok", false).is_ok());
+        assert_eq!(*net.calls.borrow(), vec!["PUT /user/starred/o/r".to_string(), "DELETE /user/starred/o/r".into()]);
+        // no token: nothing is sent
+        assert!(matches!(set_star(&net, "o", "r", " ", true), Err(GitHubError::Other(m)) if m.contains("token")));
+        assert_eq!(net.calls.borrow().len(), 2);
+        // a read-only token: GitHub answers 403 (or 404), and the message says what to change
+        net.send_status.set(403);
+        assert!(matches!(set_star(&net, "o", "r", "tok", true), Err(GitHubError::Other(m)) if m.contains("Starring: Read and write")));
+        net.send_status.set(404);
+        assert!(matches!(set_star(&net, "o", "r", "tok", false), Err(GitHubError::Other(m)) if m.contains("Starring")));
+        net.send_status.set(503);
+        assert!(set_star(&net, "o", "r", "tok", true).is_err());
+        // names that could leave the path are refused before anything is sent
+        let before = net.calls.borrow().len();
+        assert!(set_star(&net, "o", "../x", "tok", true).is_err());
+        assert_eq!(net.calls.borrow().len(), before);
+    }
+
+    #[test]
+    fn which_projects_are_starred_or_unstarred() {
+        let mut synced = proj("s", "synced");
+        synced.starred = true;
+        let by_hand = proj("h", "hand");
+        let mut other = proj("g", "lab");
+        other.host = Some("gitlab.com".into());
+        let list = vec![synced, by_hand, other];
+        // backfill: only GitHub projects that Sync stars did not bring in
+        assert_eq!(unstarred_github(&list), vec!["h/hand".to_string()]);
+        // targets: GitHub ones among the keys, never another host
+        let keys: Vec<String> = list.iter().map(project_key).collect();
+        let t = github_targets(&list, &keys);
+        assert_eq!(t.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["s/synced", "h/hand"]);
+        assert_eq!((t[1].1.as_str(), t[1].2.as_str()), ("h", "hand"));
+        assert_eq!(plural(1, "project"), "1 project");
+        assert_eq!(plural(3, "project"), "3 projects");
+    }
+
+    #[test]
+    fn two_way_setting_round_trip() {
+        let d = parse_data(r#"{"settings": {"stars_two_way": true}, "projects": []}"#).unwrap();
+        assert!(d.settings.stars_two_way);
+        let text = serde_json::to_string(&d).unwrap();
+        assert!(text.contains("\"stars_two_way\":true"));
+        assert!(d.settings.extra.get("stars_two_way").is_none()); // known, not an unknown field
+        let off = parse_data(r#"{"settings": {}, "projects": []}"#).unwrap();
+        assert!(!off.settings.stars_two_way);
+        assert!(!serde_json::to_string(&off).unwrap().contains("stars_two_way")); // off: not written
     }
 }

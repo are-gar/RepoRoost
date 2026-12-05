@@ -233,6 +233,10 @@ pub enum Job {
     Progress { progress: CheckProgress, current: String, finished: Option<String> },
     /// The starred list is about to read page `page` (`so_far` repositories read).
     StarPage { who: String, page: usize, so_far: usize },
+    /// Starring (`star`) or unstarring projects on GitHub (two-way star sync) has got this far.
+    Working { done: usize, total: usize, text: String },
+    /// Starring or unstarring finished: the keys that worked, and (owner/repo, reason) for the rest.
+    Starred { star: bool, ok: Vec<String>, failed: Vec<(String, String)>, stopped: bool },
 }
 
 /// What the progress bar in the bottom bar shows.
@@ -1329,7 +1333,7 @@ impl App {
         }
     }
 
-    fn token(&self) -> String {
+    pub fn token(&self) -> String {
         self.data.borrow().settings.token.trim().to_string()
     }
 
@@ -1666,6 +1670,53 @@ impl App {
         });
     }
 
+    /// Two-way star sync: star (`star`) or unstar these GitHub repositories (key, owner, repo) on the
+    /// token owner's account, in the background with progress and Stop. Returns false (and says
+    /// why) if it could not start.
+    pub fn run_star_job(&self, targets: Vec<(String, String, String)>, star: bool) -> bool {
+        if targets.is_empty() {
+            return false;
+        }
+        if self.busy.get() {
+            self.set_status("Wait for the current check or sync to finish.");
+            return false;
+        }
+        let token = self.token();
+        let total = targets.len();
+        let verb = if star { "Starring" } else { "Unstarring" };
+        self.set_busy(true, Some(&format!("{} {} on GitHub ...", verb, plural(total, "project"))));
+        self.set_progress(Prog::Part(0, total));
+        let cancel = self.new_cancel();
+        let net = self.net.clone();
+        let target = self.hwnd.get() as usize;
+        std::thread::spawn(move || {
+            let (mut ok, mut failed, mut stopped) = (Vec::new(), Vec::new(), false);
+            for (i, (key, owner, repo)) in targets.iter().enumerate() {
+                if cancel.load(Ordering::SeqCst) {
+                    stopped = true;
+                    break;
+                }
+                post_job(target, Job::Working { done: i, total, text: format!("{} {} of {} on GitHub \u{b7} {}/{}", verb, i + 1, total, owner, repo) });
+                match set_star(&*net, owner, repo, &token, star) {
+                    Ok(()) => ok.push(key.clone()),
+                    Err(e) => {
+                        let fatal = matches!(&e, GitHubError::Other(m) if m.contains("token") || m.contains("Starring"));
+                        failed.push((format!("{}/{}", owner, repo), e.to_string()));
+                        if fatal {
+                            // a token problem fails every one the same way: say it once
+                            for (_, o, r) in targets.iter().skip(i + 1) {
+                                failed.push((format!("{}/{}", o, r), String::new()));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            post_job(target, Job::Starred { star, ok, failed, stopped });
+        });
+        true
+    }
+
     fn apply_star_sync(&self, who: &str, starred: Vec<RepoInfo>) {
         let hwnd = self.hwnd.get();
         let mut plan = plan_star_sync(&self.data.borrow().projects, &starred);
@@ -1760,6 +1811,15 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 self.set_progress(Prog::Part(progress.done, progress.total));
                 return;
             }
+            Job::Working { done, total, text } => {
+                if self.busy.get() {
+                    if !self.cancel.borrow().as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+                        self.set_status(&text);
+                    }
+                    self.set_progress(Prog::Part(done, total));
+                }
+                return;
+            }
             Job::StarPage { who, page, so_far } => {
                 if self.busy.get() && !self.cancel.borrow().as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
                     self.set_status(&star_progress_text(&who, page, so_far));
@@ -1791,7 +1851,30 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             }
         }
         match job {
-            Job::Progress { .. } | Job::StarPage { .. } => {}
+            Job::Progress { .. } | Job::StarPage { .. } | Job::Working { .. } => {}
+            Job::Starred { star, ok, failed, stopped } => {
+                if star && !ok.is_empty() {
+                    // starred by us: from now on they count as synced stars (unstarring one on
+                    // GitHub makes the next Sync stars offer to remove it)
+                    for p in self.data.borrow_mut().projects.iter_mut() {
+                        if ok.contains(&project_key(p)) {
+                            p.starred = true;
+                        }
+                    }
+                    self.persist();
+                }
+                let verb = if star { "Starred" } else { "Unstarred" };
+                let mut msg = format!("{} {} on GitHub", verb, plural(ok.len(), "project"));
+                if stopped {
+                    msg.push_str(" (stopped)");
+                }
+                if !failed.is_empty() {
+                    let names: Vec<String> = failed.iter().take(3).map(|(n, _)| n.clone()).collect();
+                    let more = if failed.len() > 3 { format!(" and {} more", failed.len() - 3) } else { String::new() };
+                    msg.push_str(&format!(". Could not {} {}{}: {}", if star { "star" } else { "unstar" }, names.join(", "), more, failed[0].1));
+                }
+                self.set_status(&(msg + "."));
+            }
             Job::Stars { stopped: true, .. } => self.set_status("Star sync stopped. Nothing was changed."),
             Job::Stars { result: Err(e), .. } => {
                 self.set_status("Could not read the starred repositories.");
@@ -1848,6 +1931,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 if !ruled.is_empty() {
                     msg.push_str(&format!(" Tagged by your rules: {}.", ruled.join(", ")));
                 }
+                let star_it = self.data.borrow().settings.stars_two_way && p.host.as_deref().map_or(true, str::is_empty);
+                let key = project_key(&p);
                 self.data.borrow_mut().projects.push(p);
                 self.persist();
                 unsafe { SetWindowTextW(self.ctl.get().entry, w("").as_ptr()) };
@@ -1857,6 +1942,10 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.render();
                 }
                 self.set_status(&msg);
+                if star_it {
+                    let targets = github_targets(&self.data.borrow().projects, &[key]);
+                    self.run_star_job(targets, true);
+                }
             }
             Job::Checked { results, rate, limit, skipped, full, stopped } => {
                 if full {
@@ -2009,7 +2098,20 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             let list: Vec<String> = d.projects.iter().filter(|p| keys.contains(&project_key(p))).map(display_name).collect();
             list.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if list.len() > 3 { "..." } else { "" }
         };
-        if message_box(self.hwnd.get(), &format!("Remove {} project(s)?\n{}", keys.len(), names), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        // two-way star sync: the GitHub ones are unstarred too
+        let unstar = if self.data.borrow().settings.stars_two_way { github_targets(&self.data.borrow().projects, &keys) } else { Vec::new() };
+        if !unstar.is_empty() && self.busy.get() {
+            message_box(self.hwnd.get(), "Wait for the current check or sync to finish, then remove again (removing also unstars on GitHub).", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        let also = if unstar.is_empty() {
+            String::new()
+        } else if unstar.len() == keys.len() && keys.len() == 1 {
+            "\n\nIt will also be unstarred on your GitHub account.".to_string()
+        } else {
+            format!("\n\n{} of them will also be unstarred on your GitHub account.", unstar.len())
+        };
+        if message_box(self.hwnd.get(), &format!("Remove {} project(s)?\n{}{}", keys.len(), names, also), MB_YESNO | MB_ICONQUESTION) != IDYES {
             return;
         }
         self.data.borrow_mut().projects.retain(|p| !keys.contains(&project_key(p)));
@@ -2017,6 +2119,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         self.persist();
         self.render();
         self.set_status(&format!("Removed {} project(s).", keys.len()));
+        self.run_star_job(unstar, false);
     }
 
     /// Key of the row with the keyboard focus (the one right-clicked), if any.

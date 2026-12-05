@@ -82,6 +82,12 @@ pub trait Net {
     fn http_json(&self, url: &str) -> Result<Value, GitHubError>;
     /// API calls left this hour, as reported by the last API response.
     fn rate_remaining(&self) -> Option<i64>;
+    /// Send a bodiless `method` request (PUT, DELETE) to https://api.github.com{path} with the
+    /// token; the HTTP status. Only used to star and unstar repositories.
+    fn api_send(&self, method: &str, path: &str, token: &str) -> Result<u32, GitHubError> {
+        let _ = (method, path, token);
+        Err(GitHubError::Other("Not supported.".into()))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -153,9 +159,9 @@ const PROJECT_KEYS: [&str; 19] = [
     "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics",
 ];
 /// The settings this version reads; anything else goes to `Settings::extra`.
-const SETTINGS_KEYS: [&str; 16] = [
+const SETTINGS_KEYS: [&str; 17] = [
     "token", "token_protected", "check_on_launch", "theme", "sort_col", "sort_asc", "github_user", "last_sync",
-    "search_tags", "topics_as_tags", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
+    "search_tags", "topics_as_tags", "stars_two_way", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
 ];
 /// Unknown fields kept per object: at most this many, and at most this many bytes of JSON in all
 /// (an imported file cannot make the list huge).
@@ -255,6 +261,10 @@ pub struct Settings {
     /// Give newly added projects (by hand or by Sync stars) their topics as tags.
     #[serde(default, skip_serializing_if = "is_false")]
     pub topics_as_tags: bool,
+    /// GitHub stars, two-way: adding a GitHub project stars it on the token owner's account and
+    /// removing one unstars it. Off (the default) = stars are only read (Sync stars).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stars_two_way: bool,
     /// Background of rows with an update: one of UPDATE_COLOR_NAMES in lowercase; "" = Green (the default).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub update_color: String,
@@ -275,7 +285,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, update_color: String::new(), tag_colors: Default::default(), window: None }
+        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
     }
 }
 
@@ -1041,6 +1051,7 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.tag_colors = normalize_tag_colors(s.get("tag_colors"));
         data.settings.search_tags = s.get("search_tags") == Some(&Value::Bool(true));
         data.settings.topics_as_tags = s.get("topics_as_tags") == Some(&Value::Bool(true));
+        data.settings.stars_two_way = s.get("stars_two_way") == Some(&Value::Bool(true));
         data.settings.update_color = s.get("update_color").and_then(|v| v.as_str()).map(|c| clean_update_color(c).to_string()).unwrap_or_default();
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
@@ -1764,6 +1775,47 @@ pub fn fetch_starred_with(net: &dyn Net, user: &str, token: &str, on_page: &mut 
         }
     }
     Ok(out)
+}
+
+/// "1 project", "3 projects".
+pub fn plural(n: usize, word: &str) -> String {
+    format!("{} {}{}", n, word, if n == 1 { "" } else { "s" })
+}
+
+/// Star (`star` true) or unstar a GitHub repository on the token owner's account. Needs a token
+/// that may change stars (fine-grained: Starring, read and write; classic: public_repo or repo).
+pub fn set_star(net: &dyn Net, owner: &str, repo: &str, token: &str, star: bool) -> Result<(), GitHubError> {
+    if token.trim().is_empty() {
+        return Err(GitHubError::Other("No GitHub token. Enter one in Settings (it needs Starring: Read and write).".into()));
+    }
+    if !valid_name(owner) || !valid_name(repo) {
+        return Err(GitHubError::Other("Not a GitHub repository name.".into()));
+    }
+    let path = format!("/user/starred/{}/{}", owner, repo);
+    match net.api_send(if star { "PUT" } else { "DELETE" }, &path, token)? {
+        200..=299 => Ok(()),
+        401 => Err(GitHubError::Other("GitHub rejected the token (401). Check it in Settings.".into())),
+        403 => Err(GitHubError::Other("The token may not change stars (403). On GitHub, give it Starring: Read and write.".into())),
+        404 => Err(GitHubError::Other("GitHub says the repository is gone or the token may not change stars (404). On GitHub, give it Starring: Read and write.".into())),
+        s if s >= 500 => Err(GitHubError::server_down(s)),
+        s => Err(GitHubError::Other(format!("GitHub returned HTTP {}.", s))),
+    }
+}
+
+/// Keys of the GitHub projects that a two-way star sync has not starred yet: the ones added by
+/// hand (Sync stars marks its own as `starred`). Projects on other hosts have no GitHub star.
+pub fn unstarred_github(projects: &[Project]) -> Vec<String> {
+    projects.iter().filter(|p| p.host.as_deref().map_or(true, str::is_empty) && !p.starred).map(project_key).collect()
+}
+
+/// Of the projects with these keys, the GitHub ones as (key, owner, repo): what two-way star sync
+/// stars or unstars.
+pub fn github_targets(projects: &[Project], keys: &[String]) -> Vec<(String, String, String)> {
+    projects
+        .iter()
+        .filter(|p| p.host.as_deref().map_or(true, str::is_empty) && keys.contains(&project_key(p)))
+        .map(|p| (project_key(p), p.owner.clone(), p.repo.clone()))
+        .collect()
 }
 
 /// How far an update check has got, for the status bar while it runs.

@@ -36,6 +36,9 @@ const ID_TAGSETBTN: i32 = 312;
 const ID_TSLIST: i32 = 701;
 const ID_TSRENAME: i32 = 702;
 const ID_TSDELETE: i32 = 703;
+const ID_STARSMODE: i32 = 313;
+const ID_STARFILL: i32 = 314;
+const STARS_MODES: [&str; 2] = ["Read only", "Two-way sync"];
 
 struct Dlg {
     app: *const App,
@@ -56,11 +59,13 @@ struct Dlg {
     topics: RefCell<Vec<String>>,
     sugg: RefCell<Vec<(RECT, String)>>,
     sugg_top: Cell<i32>,
+    /// Settings: GitHub stars two-way (picked in the menu, saved with Save).
+    stars: Cell<bool>,
 }
 
 impl Dlg {
     fn new(app: &App) -> Dlg {
-        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0) }
+        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0), stars: Cell::new(false) }
     }
 }
 
@@ -163,7 +168,7 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg::new(app);
-        let dlg = make_dialog(app, parent, "Settings", 440, 388, &st);
+        let dlg = make_dialog(app, parent, "Settings", 440, 428, &st);
         if dlg.is_null() {
             return;
         }
@@ -177,7 +182,7 @@ pub fn show_settings(app: &App) {
         SendMessageW(edit, EM_SETLIMIT, 200, 0);
         child(
             dlg, app, "STATIC",
-            "Not needed for normal use: releases are read from GitHub's public feed. A token only helps if the feed is blocked or for stable-only mode. It is stored encrypted for your Windows account (it cannot be read on another PC or account) and is never written to exported files.",
+            "Not needed for normal use: releases are read from GitHub's public feed. Needed for two-way GitHub stars (give it Starring: Read and write). Stored encrypted for your Windows account (unreadable on another PC or account) and never written to exported files.",
             SS_LEFT as u32, 0, ID_NOTE, 14, 68, 412, 74,
         );
         child(dlg, app, "STATIC", "GitHub username for Sync stars (blank = the token's owner)", SS_LEFT as u32, 0, 308, 14, 148, 412, 18);
@@ -193,12 +198,18 @@ pub fn show_settings(app: &App) {
         st.upd.set(update_color_index(&app.data.borrow().settings.update_color));
         child(dlg, app, "STATIC", "Highlight for projects with an update:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 258, 240, 28);
         child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", UPDATE_COLOR_NAMES[st.upd.get()]), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_UPDCOLOR, 426 - 140, 258, 140, 28);
-        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 298, 60, 28);
-        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 120 - 8 - 120, 298, 120, 28);
-        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 120, 298, 120, 28);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 344, 84, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 344, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 344, 84, 28);
+        // GitHub stars: read only, or two-way (adding stars, removing unstars); and a one-time
+        // "star the ones added by hand"
+        st.stars.set(app.data.borrow().settings.stars_two_way);
+        child(dlg, app, "STATIC", "GitHub stars:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 298, 100, 28);
+        child(dlg, app, "BUTTON", "Star my projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_STARFILL, 426 - 140 - 8 - 140, 298, 140, 28);
+        child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", STARS_MODES[st.stars.get() as usize]), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_STARSMODE, 426 - 140, 298, 140, 28);
+        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 338, 60, 28);
+        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 140 - 8 - 140, 338, 140, 28);
+        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 140, 338, 140, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 384, 84, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 384, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 384, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -846,6 +857,43 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 ID_RULESBTN => show_rules(app, hwnd),
                 ID_TAGSETBTN => show_tag_settings(app, hwnd, None),
+                ID_STARSMODE => {
+                    let menu = CreatePopupMenu();
+                    let items = [
+                        "Read only: only read your stars (Sync stars)",
+                        "Two-way sync: adding a GitHub project stars it, removing one unstars it",
+                    ];
+                    for (i, text) in items.iter().enumerate() {
+                        AppendMenuW(menu, MF_STRING | if (i == 1) == st.stars.get() { MF_CHECKED } else { 0 }, 4200 + i, w(text).as_ptr());
+                    }
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetWindowRect(GetDlgItem(hwnd, ID_STARSMODE), &mut rc);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, rc.right, rc.bottom, 0, hwnd, null()) as usize;
+                    DestroyMenu(menu);
+                    if cmd == 4200 || cmd == 4201 {
+                        st.stars.set(cmd == 4201);
+                        SetWindowTextW(GetDlgItem(hwnd, ID_STARSMODE), w(&format!("{}  \u{25BE}", STARS_MODES[st.stars.get() as usize])).as_ptr());
+                    }
+                }
+                ID_STARFILL => {
+                    let keys = unstarred_github(&app.data.borrow().projects);
+                    if keys.is_empty() {
+                        message_box(hwnd, "Every GitHub project in your list is already one of your stars.", MB_OK | MB_ICONINFORMATION);
+                        return 0;
+                    }
+                    if app.token().is_empty() {
+                        message_box(hwnd, "Starring needs a saved GitHub token with Account permissions > Starring: Read and write. Paste it above, press Save, then come back.", MB_OK | MB_ICONINFORMATION);
+                        return 0;
+                    }
+                    let q = format!(
+                        "Star {} on your GitHub account?\n\nThese are the GitHub projects you added by hand (Sync stars did not bring them in). Projects on other hosts are skipped. You can stop it from the bottom bar.",
+                        plural(keys.len(), "GitHub project")
+                    );
+                    if message_box(hwnd, &q, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                        let targets = github_targets(&app.data.borrow().projects, &keys);
+                        app.run_star_job(targets, true);
+                    }
+                }
                 ID_TSLIST if hiword(wp) == LBN_DBLCLK as u32 => {
                     if let Some(tag) = tag_settings_pick(hwnd, st) {
                         let new = app.rename_tag_everywhere(&tag, hwnd);
@@ -888,8 +936,18 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                             }
                         }
                     };
+                    if st.stars.get() && token.is_empty() {
+                        message_box(
+                            hwnd,
+                            "Two-way star sync needs a GitHub token that may change stars.\n\nCreate or edit a token on GitHub with Account permissions > Starring: Read and write, and paste it above.",
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                        SetFocus(GetDlgItem(hwnd, ID_TOKEN));
+                        return 0;
+                    }
                     {
                         let mut d = app.data.borrow_mut();
+                        d.settings.stars_two_way = st.stars.get();
                         d.settings.update_color = clean_update_color(UPDATE_COLOR_NAMES[st.upd.get()]).to_string();
                         d.settings.token = token.chars().take(200).collect();
                         d.settings.check_on_launch = launch;

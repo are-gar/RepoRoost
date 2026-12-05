@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Two-way GitHub stars
+- Settings > **GitHub stars**: *Read only* (the default; stars are only read by Sync stars) or **Two-way sync**: adding a GitHub project stars it on the token owner's account, and removing GitHub projects unstars them. The Remove question says how many will be unstarred. Starring and unstarring run in the background with the progress bar and Stop; failures are named in the status bar and the project stays removed.
+- **Star my projects...** (Settings): stars the GitHub projects that were added by hand (not by Sync stars), after asking. Starred projects then count as synced stars, so unstarring one on GitHub makes the next Sync stars offer to remove it.
+- Needs a token with *Starring: Read and write*; Save says so if two-way is picked without a token. Projects on other hosts are skipped; *Merge duplicates* never unstars.
+- New setting `"stars_two_way"`. The app's first write requests: `PUT` / `DELETE https://api.github.com/user/starred/<owner>/<repo>`, sent only in these cases.
+
 ### Safer tag menus
 - Right-clicking a tag pill no longer offers *Delete tag from all projects* or *Rename tag*. It offers **Remove "tag" from this project** instead (from every selected project when the row is part of a selection), which acts at once.
 - The row menu's *Delete tag* (which deleted the tag everywhere) and *Rename tag* are replaced by **Remove tag** > the tags of the selected projects, taken off those projects only.

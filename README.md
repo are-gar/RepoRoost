@@ -23,6 +23,7 @@ It is a single portable `.exe`: no installer, no registry entries.
 - Paste a GitHub URL or `owner/repo` into the top box and press Enter.
 - Links from GitLab (including your own server, groups and subgroups), Codeberg, Gitea and Forgejo work the same way. Only public repositories with official releases can be added; a project with only tags is turned away.
 - *Sync stars* (set the account in Settings) adds a whole starred list at once.
+- **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star my projects...* stars the GitHub projects you added by hand before, after asking. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
 
 **Checking for updates**
 - *Check for updates* looks at every project. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
@@ -82,7 +83,7 @@ With a filter on, only the visible rows can be selected, so *Remove* and *Mark a
 
 - Everything lives in `projects.json` next to the exe (or in `%APPDATA%\GitHubReleaseTracker` if that folder is read-only). Portable: copy the folder and your list comes with it.
 - To reset the window position, close the app and delete the `"window"` entry under `"settings"`.
-- **The GitHub token is optional.** Releases are read from GitHub's public feed without one. A token raises the rate limit and lets *Sync stars* read your own stars (private ones included) with the username left blank. It is stored encrypted with Windows DPAPI as `token_protected`, can only be decrypted by your Windows account on your PC, and is only ever sent to `github.com`. A plain-text token from an older version is encrypted on first start. A read-only, public-repositories token is enough.
+- **The GitHub token is optional.** Releases are read from GitHub's public feed without one. A token raises the rate limit and lets *Sync stars* read your own stars (private ones included) with the username left blank. It is stored encrypted with Windows DPAPI as `token_protected`, can only be decrypted by your Windows account on your PC, and is only ever sent to `github.com`. A plain-text token from an older version is encrypted on first start. A read-only, public-repositories token is enough, unless you turn on two-way GitHub stars: then add **Account permissions > Starring: Read and write** (stars are changed with `PUT` / `DELETE /user/starred/<owner>/<repo>`, the only requests the app sends that change anything).
 - Other hosts are read through their public APIs (GitLab `/api/v4/projects/<path>/releases`; Gitea, Forgejo and Codeberg `/api/v1/repos/<owner>/<repo>/releases`). Draft and "upcoming" releases are skipped. For an unknown server the app tries the Gitea / Forgejo API, then GitLab's. GitLab has no pre-release marker.
 - Servers with a certificate Windows doesn't trust are refused; certificate checks are never turned off. `http://` is used only if you type it.
 - Links stored in your data are only opened if they point at the project's own host.
