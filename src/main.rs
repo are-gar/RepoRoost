@@ -8,7 +8,7 @@ mod http;
 mod ui;
 mod winutil;
 
-pub use github_release_tracker::*;
+pub use reporoost_core::*;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

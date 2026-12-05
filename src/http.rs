@@ -1,7 +1,7 @@
 //! HTTPS through WinHTTP: no extra libraries, uses the Windows certificate store and proxy settings.
 
 use crate::winutil::*;
-use github_release_tracker::{GitHubError, Net};
+use reporoost_core::{GitHubError, Net};
 use serde_json::Value;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};

@@ -1,11 +1,24 @@
-[package]
-name = "github-release-tracker"
-version = "1.0.0"
+[workspace]
+members = [".", "core", "android/rust"]
+# A plain `cargo build` / `cargo test` is the Windows app and the core; the Android bridge is built
+# by android/build.ps1 for the Android targets.
+default-members = [".", "core"]
+
+# The Windows app's version (also the core's, and the Git tag v<version>). The Android app has its
+# own, in android/rust/Cargo.toml.
+[workspace.package]
+version = "1.1.0"
 edition = "2021"
 
+# The Windows app. The platform-neutral logic lives in core/ (crate reporoost-core).
+[package]
+name = "github-release-tracker"
+version.workspace = true
+edition.workspace = true
+
 [dependencies]
+reporoost-core = { path = "core" }
 serde_json = "1"
-serde = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.60", features = [
   "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
   "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Time",
@@ -25,10 +38,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
-
-[lib]
-name = "github_release_tracker"
-path = "src/lib.rs"
 
 [[bin]]
 name = "RepoRoost"

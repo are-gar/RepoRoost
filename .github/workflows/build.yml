@@ -20,7 +20,7 @@ jobs:
           rustc --version
           cargo --version
       - name: Test the logic
-        run: cargo test --lib --locked
+        run: cargo test -p reporoost-core --locked
       - name: Build
         run: cargo build --release --locked
       - name: Collect, hash and check

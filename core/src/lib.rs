@@ -15,6 +15,8 @@ mod rules;
 pub use rules::*;
 mod dupes;
 pub use dupes::*;
+mod tabs;
+pub use tabs::*;
 
 pub const APP_NAME: &str = "RepoRoost";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,7 +27,8 @@ pub const MAX_PROJECTS: usize = 2000;
 pub const MAX_STAR_PAGES: usize = 50;
 pub const MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_CUSTOM_NAME: usize = 80;
-pub const SORTABLE: [&str; 6] = ["name", "repo", "source", "published", "status", "tags"];
+/// Sort orders that can be saved. "manual" = the list's own order, as rearranged by dragging (Android).
+pub const SORTABLE: [&str; 7] = ["name", "repo", "source", "published", "status", "tags", "manual"];
 /// At most this many tags per project, each at most MAX_TAG_LEN characters.
 pub const MAX_TAGS: usize = 20;
 pub const MAX_TAG_LEN: usize = 30;
@@ -147,6 +150,9 @@ pub struct Project {
     /// tag suggestions. Only written when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
+    /// The user's tab this project is in (a tab name, see tabs.rs); None = no tab, only in "All".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
     /// Fields this version does not know (written by a newer version), kept as they were so that
     /// saving the file never drops them.
     #[serde(flatten)]
@@ -154,14 +160,15 @@ pub struct Project {
 }
 
 /// The project fields this version reads; anything else goes to `Project::extra`.
-const PROJECT_KEYS: [&str; 19] = [
+const PROJECT_KEYS: [&str; 20] = [
     "owner", "repo", "host", "kind", "title", "description", "html_url", "include_prereleases", "fmt", "latest",
-    "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics",
+    "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics", "tab",
 ];
 /// The settings this version reads; anything else goes to `Settings::extra`.
-const SETTINGS_KEYS: [&str; 17] = [
+const SETTINGS_KEYS: [&str; 19] = [
     "token", "token_protected", "check_on_launch", "theme", "sort_col", "sort_asc", "github_user", "last_sync",
     "search_tags", "topics_as_tags", "stars_two_way", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
+    "tabs", "tab",
 ];
 /// Unknown fields kept per object: at most this many, and at most this many bytes of JSON in all
 /// (an imported file cannot make the list huge).
@@ -278,6 +285,12 @@ pub struct Settings {
     /// Pairs of projects marked "Not duplicates" ("key1|key2", keys sorted); see dupes.rs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dup_ignored: Vec<String>,
+    /// The user's tabs, in order (see tabs.rs). The built-in "All" tab is not stored.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<Tab>,
+    /// The tab shown, remembered between starts ("" = All).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tab: String,
     /// Settings this version does not know, kept as they were.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -285,7 +298,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
+        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), tabs: Vec::new(), tab: String::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
     }
 }
 
@@ -928,6 +941,10 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
             _ => Vec::new(),
         },
         topics: topics_from(o.get("topics")),
+        tab: match o.get("tab") {
+            Some(Value::String(s)) => Some(clean_tab_name(s)).filter(|t| !t.is_empty()),
+            _ => None,
+        },
         extra: unknown_fields(o, &PROJECT_KEYS),
     };
     let base = project_base(&p);
@@ -992,16 +1009,98 @@ pub fn merge_projects(existing: &mut Vec<Project>, incoming: Vec<Project>) -> us
     added
 }
 
-/// Export payload: the projects, and the colours picked for the tags they use. The access token
-/// (and every other setting) is deliberately never included.
-pub fn build_export(projects: &[Project], tag_colors: &std::collections::BTreeMap<String, usize>, now: &str) -> Value {
-    let used: std::collections::HashSet<String> = projects.iter().flat_map(|p| p.tags.iter().map(|t| t.to_lowercase())).collect();
-    let colors: std::collections::BTreeMap<&String, &usize> = tag_colors.iter().filter(|(k, _)| used.contains(*k)).collect();
-    if colors.is_empty() {
-        json!({ "app": APP_NAME, "format": 2, "exported_at": now, "projects": projects })
+/// What `apply_import` did.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ImportReport {
+    /// Merge: projects added / already listed / listed ones that got new tags. Replace: `added` is
+    /// the new list's size.
+    pub added: usize,
+    pub already: usize,
+    pub retagged: usize,
+    /// Merge: rules added or extended. Replace: rules in the file (0 = the file had none, mine kept).
+    pub rules: usize,
+    /// Merge: tabs added. Replace: tabs in the file (0 = the file had none, mine kept).
+    pub tabs: usize,
+}
+
+/// Import `projects` (from `parse_import(raw)`) and what else the file carries (tag colours, rules,
+/// tabs) into `data`. Merge keeps everything that is here and adds what is new; Replace uses the
+/// file's list (and its rules and tabs, when it has any) instead.
+pub fn apply_import(data: &mut Data, raw: &Value, projects: Vec<Project>, replace: bool) -> ImportReport {
+    let colors = parse_import_colors(raw);
+    let rules = parse_import_rules(raw);
+    let tabs = parse_import_tabs(raw);
+    let s = &mut data.settings;
+    let mut r = ImportReport::default();
+    if replace {
+        r.added = projects.len();
+        data.projects = projects;
+        merge_tag_colors(&mut s.tag_colors, &colors, true);
+        // a file without rules or tabs (an older export) leaves those alone
+        r.rules = rules.len();
+        if !rules.is_empty() {
+            s.tag_rules = rules;
+        }
+        r.tabs = tabs.len();
+        if !tabs.is_empty() {
+            s.tabs = tabs;
+        }
     } else {
-        json!({ "app": APP_NAME, "format": 2, "exported_at": now, "tag_colors": colors, "projects": projects })
+        let total = projects.len();
+        // projects already listed keep theirs, plus the file's tags (an import never drops tags)
+        r.retagged = merge_tags_from(&mut data.projects, &projects);
+        r.added = merge_projects(&mut data.projects, projects);
+        r.already = total - r.added;
+        merge_tag_colors(&mut s.tag_colors, &colors, false);
+        r.rules = merge_rules(&mut s.tag_rules, &rules);
+        r.tabs = merge_tabs(&mut s.tabs, &tabs);
     }
+    // projects naming a tab the list lacks get it (counted as added on Merge)
+    let created = reconcile_tabs(&mut s.tabs, &mut data.projects);
+    if !replace {
+        r.tabs += created;
+    }
+    if find_tab(&s.tabs, &s.tab).is_none() {
+        s.tab.clear();
+    }
+    r
+}
+
+/// The status message for an import (the same words in every version of the app).
+pub fn import_message(r: &ImportReport, replace: bool) -> String {
+    let mut m = if replace {
+        format!("Imported: list replaced with {}.", plural(r.added, "project"))
+    } else {
+        let tags = if r.retagged > 0 { format!(" (tags added to {})", r.retagged) } else { String::new() };
+        format!("Imported: {} new, {} already in the list{}.", r.added, r.already, tags)
+    };
+    if r.rules > 0 {
+        m.push_str(&if replace { format!(" Auto-tag rules replaced ({}).", r.rules) } else { format!(" {} added or extended.", plural(r.rules, "auto-tag rule")) });
+    }
+    if r.tabs > 0 {
+        m.push_str(&if replace { format!(" Tabs replaced ({}).", r.tabs) } else { format!(" {} added.", plural(r.tabs, "tab")) });
+    }
+    m
+}
+
+/// Export payload: the projects (with their tags and tab), the colours picked for the tags they use,
+/// the auto-tag rules and the tabs. The access token (and every other setting) is deliberately never
+/// included. Older versions read the projects and colours and ignore the rest.
+pub fn build_export(projects: &[Project], settings: &Settings, now: &str) -> Value {
+    let used: std::collections::HashSet<String> = projects.iter().flat_map(|p| p.tags.iter().map(|t| t.to_lowercase())).collect();
+    let colors: std::collections::BTreeMap<&String, &usize> = settings.tag_colors.iter().filter(|(k, _)| used.contains(*k)).collect();
+    let mut v = json!({ "app": APP_NAME, "format": 2, "exported_at": now });
+    if !colors.is_empty() {
+        v["tag_colors"] = json!(colors);
+    }
+    if !settings.tag_rules.is_empty() {
+        v["tag_rules"] = json!(settings.tag_rules);
+    }
+    if !settings.tabs.is_empty() {
+        v["tabs"] = json!(settings.tabs);
+    }
+    v["projects"] = json!(projects);
+    v
 }
 
 /// Tag colours in an imported file (from `build_export`); empty if there are none.
@@ -1062,8 +1161,12 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.topics_as_tags = s.get("topics_as_tags") == Some(&Value::Bool(true));
         data.settings.stars_two_way = s.get("stars_two_way") == Some(&Value::Bool(true));
         data.settings.update_color = s.get("update_color").and_then(|v| v.as_str()).map(|c| clean_update_color(c).to_string()).unwrap_or_default();
+        data.settings.tabs = normalize_tabs(s.get("tabs"));
+        data.settings.tab = clean_tab_name(&str_field(s.get("tab"), 100));
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
+    reconcile_tabs(&mut data.settings.tabs, &mut data.projects);
+    data.settings.tab = find_tab(&data.settings.tabs, &data.settings.tab).map(|i| data.settings.tabs[i].name.clone()).unwrap_or_default();
     Some(data)
 }
 
@@ -1161,12 +1264,39 @@ pub fn sort_order(projects: &[Project], col: &str, asc: bool) -> Vec<usize> {
             dated.extend(undated);
             idx = dated;
         }
+        // the list's own order (rearranged by hand)
+        "manual" => {}
         _ => idx.sort_by(|&a, &b| {
             let (pa, pb) = (&projects[a], &projects[b]);
             (!has_update(pa), title_key(pa)).cmp(&(!has_update(pb), title_key(pb)))
         }),
     }
     idx
+}
+
+/// Store the order a sort shows as the list's own order, so switching to "manual" (rearranging by
+/// hand) starts from what is on screen.
+pub fn adopt_order(projects: &mut Vec<Project>, col: &str, asc: bool) {
+    let order = sort_order(projects, col, asc);
+    let mut taken: Vec<Option<Project>> = projects.drain(..).map(Some).collect();
+    projects.extend(order.into_iter().filter_map(|i| taken[i].take()));
+}
+
+/// Move project `key` next to `target`: just before it, or just after it with `after`. Returns true
+/// if the order changed.
+pub fn move_project(projects: &mut Vec<Project>, key: &str, target: &str, after: bool) -> bool {
+    if key == target {
+        return false;
+    }
+    let Some(from) = projects.iter().position(|p| project_key(p) == key) else { return false };
+    let p = projects.remove(from);
+    let Some(t) = projects.iter().position(|q| project_key(q) == target) else {
+        projects.insert(from, p);
+        return false;
+    };
+    let at = if after { t + 1 } else { t };
+    projects.insert(at, p);
+    at != from
 }
 
 // ---------------------------------------------------------------------------

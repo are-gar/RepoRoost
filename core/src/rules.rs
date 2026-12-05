@@ -71,6 +71,44 @@ pub fn normalize_rules(raw: Option<&Value>) -> Vec<TagRule> {
         .collect()
 }
 
+/// Rules carried by an imported file: `tag_rules` of an export, or `settings.tag_rules` of a whole
+/// projects.json. Empty if the file has none (older exports).
+pub fn parse_import_rules(raw: &Value) -> Vec<TagRule> {
+    match raw.get("tag_rules") {
+        Some(r) => normalize_rules(Some(r)),
+        None => normalize_rules(raw.get("settings").and_then(|s| s.get("tag_rules"))),
+    }
+}
+
+/// Merge imported rules into mine without losing any: a rule for the same tags (any case, any
+/// order) gets the incoming words it lacks; other rules are added (up to MAX_RULES). Returns how
+/// many rules were added or got new words.
+pub fn merge_rules(mine: &mut Vec<TagRule>, incoming: &[TagRule]) -> usize {
+    let key = |r: &TagRule| {
+        let mut k: Vec<String> = r.tags.iter().map(|t| t.to_lowercase()).collect();
+        k.sort();
+        k
+    };
+    let mut changed = 0;
+    for inc in incoming {
+        if let Some(r) = mine.iter_mut().find(|r| key(r) == key(inc)) {
+            let before = r.words.len();
+            for w in &inc.words {
+                if r.words.len() < MAX_RULE_WORDS && !r.words.contains(w) {
+                    r.words.push(w.clone());
+                }
+            }
+            if r.words.len() != before {
+                changed += 1;
+            }
+        } else if mine.len() < MAX_RULES {
+            mine.push(inc.clone());
+            changed += 1;
+        }
+    }
+    changed
+}
+
 /// Rules from the text of the rules window. Returns the rules and, per line that could not be
 /// read, a message ("Line 3: ..."); blank lines and lines starting with `#` are skipped.
 pub fn parse_rules_text(text: &str) -> (Vec<TagRule>, Vec<String>) {

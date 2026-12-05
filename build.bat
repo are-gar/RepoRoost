@@ -30,7 +30,7 @@ echo Version: %VER%   ^(the Git tag / release must be v%VER%^)
 echo.
 
 echo [1/3] Running the logic tests ...
-cargo test --lib --locked --quiet
+cargo test -p reporoost-core --locked --quiet
 if errorlevel 1 (
     echo [X] Tests failed. Not building.
     goto :fail

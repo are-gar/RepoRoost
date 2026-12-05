@@ -2,7 +2,7 @@
 
 use crate::ui::{make_font, tag_chip_colors, update_colors, App, COLOR_AUTO};
 use crate::winutil::*;
-use github_release_tracker::*;
+use reporoost_core::*;
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
@@ -61,11 +61,13 @@ struct Dlg {
     sugg_top: Cell<i32>,
     /// Settings: GitHub stars two-way (picked in the menu, saved with Save).
     stars: Cell<bool>,
+    /// Name box: what to say when Save is pressed with an empty box ("" = the Rename tag text).
+    empty_msg: RefCell<String>,
 }
 
 impl Dlg {
     fn new(app: &App) -> Dlg {
-        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0), stars: Cell::new(false) }
+        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0), stars: Cell::new(false), empty_msg: RefCell::new(String::new()) }
     }
 }
 
@@ -342,6 +344,30 @@ pub fn show_rename_tag(app: &App, parent: HWND, old: &str, count: usize) -> Opti
         child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 124, 84, 28);
         SetFocus(edit);
         SendMessageW(edit, EM_SETSEL, 0, -1); // all selected: typing replaces the old name
+        run_modal(parent, dlg, &st, app);
+        if st.save.get() { st.tags.borrow().first().cloned() } else { None }
+    }
+}
+
+/// A small window with one name box (new tab, rename tab). Returns the name typed on OK (cleaned
+/// like a tag, not empty), None on Cancel.
+pub fn show_name_box(app: &App, parent: HWND, title: &str, prompt: &str, initial: &str, note: &str, ok: &str) -> Option<String> {
+    unsafe {
+        let st = Dlg::new(app);
+        *st.empty_msg.borrow_mut() = "Type a name.".to_string();
+        let dlg = make_dialog(app, parent, title, 440, 168, &st);
+        if dlg.is_null() {
+            return None;
+        }
+        child(dlg, app, "STATIC", prompt, SS_LEFT | SS_ENDELLIPSIS | 0x80, 0, 500, 14, 14, 412, 18);
+        let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_NEWTAG, 22, 40, 396, 18);
+        SendMessageW(edit, EM_SETLIMIT, MAX_TAG_LEN * 2, 0);
+        SetWindowTextW(edit, w(initial).as_ptr());
+        child(dlg, app, "STATIC", note, SS_LEFT | 0x80, 0, ID_NOTE, 14, 70, 412, 40);
+        child(dlg, app, "BUTTON", ok, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 124, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 124, 84, 28);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
         run_modal(parent, dlg, &st, app);
         if st.save.get() { st.tags.borrow().first().cloned() } else { None }
     }
@@ -797,7 +823,9 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ID_SAVE | 1 if !GetDlgItem(hwnd, ID_NEWTAG).is_null() => {
                     let name = clean_tag(&text_of(GetDlgItem(hwnd, ID_NEWTAG)));
                     if name.is_empty() {
-                        message_box(hwnd, "Type the new name of the tag. (To take a tag off projects, use Edit tags.)", MB_OK | MB_ICONINFORMATION);
+                        let custom = st.empty_msg.borrow().clone();
+                        let msg = if custom.is_empty() { "Type the new name of the tag. (To take a tag off projects, use Edit tags.)".to_string() } else { custom };
+                        message_box(hwnd, &msg, MB_OK | MB_ICONINFORMATION);
                         SetFocus(GetDlgItem(hwnd, ID_NEWTAG));
                         return 0;
                     }

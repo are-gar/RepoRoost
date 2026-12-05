@@ -1,6 +1,8 @@
 # Releasing (Rust edition)
 
-The version lives in **one place**: `version = "X.Y.Z"` in `Cargo.toml`. The window title, About box and `build.bat` all read it. The Git tag must be `v` + that version (for example `v2.0.1`).
+The Windows version lives in **one place**: `version = "X.Y.Z"` under `[workspace.package]` in `Cargo.toml`. The window title, About box and `build.bat` all read it. The Git tag must be `v` + that version (for example `v2.0.1`).
+
+The Android app has **its own version**, `version = "X.Y.Z"` in `android/rust/Cargo.toml` (the APK's version name; its version code is made from it).
 
 ## Release steps
 
@@ -25,3 +27,11 @@ The workflow never creates or edits a Release, so it cannot overwrite your exe.
 | `RC.EXE` / `could not embed the resources` | Same workload; tick a Windows 10/11 SDK |
 | `the lock file needs to be updated` | Run `cargo build` once (without `--locked`) and commit `Cargo.lock` |
 | Windows SmartScreen warns about the exe | The exe is not code-signed. Compare its SHA-256 with the one in the release notes |
+
+## Android
+
+1. Change `version` in `android/rust/Cargo.toml` when the Android app changes, and add an `## [Android X.Y.Z]` section to `CHANGELOG.md`.
+2. Run `build-android.bat`. Output: `dist\RepoRoost-Android-X.Y.Z.apk` and its `.sha256`.
+3. Attach the APK to the GitHub release.
+
+The APK is signed with the key in `android\signing\` (created by the first build, never committed). **Keep a backup of that folder**: an update signed with another key will not install over the app already on a phone.

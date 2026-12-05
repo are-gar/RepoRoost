@@ -1,14 +1,16 @@
 //! The main window: toolbar, list view, status bar, dark/light theme, DPI scaling.
 
+mod tabs;
 mod tags;
 pub use tags::tag_chip_colors;
+use tabs::{M_MOVE_BASE, M_MOVE_NEW, M_MOVE_NONE};
 use tags::suggest_sub;
 
 use crate::dialogs;
 use crate::http::WinHttpNet;
 use crate::winutil::*;
 use crate::APP;
-use github_release_tracker::*;
+use reporoost_core::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -317,6 +319,13 @@ pub struct App {
     taskbar_tried: Cell<bool>,
     /// The mouse is over the Stop button (drawn red then).
     stop_hot: Cell<bool>,
+    /// The tab strip (see ui/tabs.rs): where it is, each tab ("" = All) with its pill and label,
+    /// and the "+" pill with its text.
+    tab_strip: Cell<RECT>,
+    tab_rects: RefCell<Vec<(String, RECT)>>,
+    tab_labels: RefCell<Vec<String>>,
+    plus_rect: Cell<RECT>,
+    plus_text: RefCell<String>,
 }
 
 fn null_ctl() -> Ctl {
@@ -461,6 +470,11 @@ impl App {
             taskbar: RefCell::new(None),
             taskbar_tried: Cell::new(false),
             stop_hot: Cell::new(false),
+            tab_strip: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            tab_rects: RefCell::new(Vec::new()),
+            tab_labels: RefCell::new(Vec::new()),
+            plus_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            plus_text: RefCell::new(String::new()),
         }
     }
 
@@ -643,6 +657,10 @@ impl App {
             }
             if msg.hwnd == main || IsChild(main, msg.hwnd) != 0 {
                 if msg.message == WM_KEYDOWN && focus == ctl.filter && self.suggestions_visible() && self.suggest_key(msg.wParam) {
+                    return true;
+                }
+                if msg.message == WM_KEYDOWN && msg.wParam == VK_TAB as usize && GetKeyState(VK_CONTROL as i32) < 0 {
+                    self.cycle_tab(GetKeyState(VK_SHIFT as i32) < 0);
                     return true;
                 }
                 if msg.message == WM_KEYDOWN && msg.wParam == 'F' as usize && GetKeyState(VK_CONTROL as i32) < 0 {
@@ -952,7 +970,11 @@ impl App {
             self.filter_frame.set(ff);
             mv(c.filter, ff.left + self.s(8), ff.top + (row_h - th) / 2, ff.right - ff.left - 2 * self.s(8), th);
             let status_h = self.s(28);
-            let top = y3 + row_h + self.s(8);
+            // the tab strip (painted by this window), then the list
+            let tabs_top = y3 + row_h + self.s(8);
+            let tabs_h = self.s(26);
+            self.layout_tabs(RECT { left: m, top: tabs_top, right: cw - m, bottom: tabs_top + tabs_h });
+            let top = tabs_top + tabs_h + self.s(6);
             mv(c.list, m, top, cw - 2 * m, ch - top - status_h - self.s(2));
             let tsz = self.s(28);
             mv(GetDlgItem(hwnd, ID_THEME), cw - m - tsz, ch - status_h + (status_h - tsz) / 2, tsz, tsz);
@@ -980,7 +1002,7 @@ impl App {
             }
             // The rounded repo frame is painted by this window, so the old frame (a different width)
             // must be erased explicitly or stale white pieces stay behind while resizing.
-            let strip = RECT { left: 0, top: 0, right: cw, bottom: y3 + row_h + self.s(4) };
+            let strip = RECT { left: 0, top: 0, right: cw, bottom: y3 + row_h + self.s(8) + self.s(26) + self.s(4) };
             RedrawWindow(hwnd, &strip, null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             // A STATIC with an ellipsis only repaints the newly exposed part when it grows, which
             // garbles the text; repaint the whole control (and its background) every time.
@@ -1168,14 +1190,19 @@ impl App {
                 let data = self.data.borrow();
                 let kind = self.filter_kind.borrow().clone();
                 let ignored = &data.settings.dup_ignored;
-                let shown = filter_matches_with(&data.projects, &self.filter_query(), &kind, self.tags_mode.get(), ignored);
+                let tab = data.settings.tab.clone();
+                let shown: Vec<bool> = filter_matches_with(&data.projects, &self.filter_query(), &kind, self.tags_mode.get(), ignored)
+                    .into_iter()
+                    .zip(&data.projects)
+                    .map(|(m, p)| m && in_tab(p, &tab))
+                    .collect();
                 let mut order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
                 if kind == "duplicate" {
                     // each group of possible duplicates together
                     order = duplicate_order(&find_duplicates(&data.projects, ignored), &order);
                 }
                 let count = shown.iter().filter(|&&b| b).count();
-                let total = data.projects.len();
+                let total = data.projects.iter().filter(|p| in_tab(p, &tab)).count();
                 let text = if count != total { format!("{} of {}", count, total) } else { format!("{} project{}", total, if total == 1 { "" } else { "s" }) };
                 SetWindowTextW(c.fcount, w(&text).as_ptr());
                 *self.view.borrow_mut() = order.into_iter().filter(|&i| shown[i]).collect();
@@ -1198,6 +1225,7 @@ impl App {
             self.suppress.set(false);
             self.apply_columns();
         }
+        self.refresh_tabs(); // update counts on the tabs
         // A status message about the filter ("Showing projects tagged ...") is out of date once the
         // filter changed (Esc, Clear, other text, another Show value).
         let stale = self.filter_note.borrow().as_ref().is_some_and(|n| *n != self.filter_state());
@@ -1545,8 +1573,19 @@ impl App {
         });
     }
 
+    /// The Check for updates button: every project in All, else the projects of the current tab.
     fn check_updates(&self) {
-        self.check_projects(None);
+        let tab = self.current_tab();
+        if tab.is_empty() {
+            self.check_projects(None);
+            return;
+        }
+        let keys = tab_keys(&self.data.borrow().projects, &tab);
+        if keys.is_empty() {
+            self.set_status(&format!("The tab {} has no projects yet. Move some into it with right-click > Move to tab.", tab));
+            return;
+        }
+        self.check_projects(Some(keys));
     }
 
     /// Check every project, or only those whose key is in `only` (selected rows, newly synced stars).
@@ -1908,6 +1947,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     favorite: false,
                     tags: if self.data.borrow().settings.topics_as_tags { clean_tags(info.topics.iter().map(|t| t.as_str())) } else { Vec::new() },
                     topics: info.topics.clone(),
+                    // added while a tab is shown: it goes into that tab
+                    tab: Some(self.current_tab()).filter(|t| !t.is_empty()),
                     extra: Default::default(),
                 };
                 // keep the same cleaning as imports (long titles etc.)
@@ -2258,37 +2299,38 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             Some(x) => x,
         };
         let note = if skipped > 0 { format!(" ({} entries skipped as invalid or duplicate)", skipped) } else { String::new() };
+        let rules = parse_import_rules(&raw).len();
+        let tabs = parse_import_tabs(&raw).len();
+        let mut extra = Vec::new();
+        if rules > 0 {
+            extra.push(format!("{} auto-tag rule(s)", rules));
+        }
+        if tabs > 0 {
+            extra.push(format!("{} tab(s)", tabs));
+        }
+        let found = if extra.is_empty() { String::new() } else { format!(" and {}", extra.join(" and ")) };
         let choice = message_box(
             hwnd,
             &format!(
-                "Found {} project(s){}.\n\nYes = Merge: keep your current list and add the new ones\nNo = Replace: discard your current list and use this file\nCancel = do nothing",
-                projects.len(), note
+                "Found {} project(s){}{}.
+
+Yes = Merge: keep your current list and add the new ones
+No = Replace: discard your current list and use this file
+Cancel = do nothing",
+                projects.len(), note, found
             ),
             MB_YESNOCANCEL | MB_ICONQUESTION,
         );
-        let colors = parse_import_colors(&raw);
-        let msg = match choice {
-            IDYES => {
-                let total = projects.len();
-                let mut d = self.data.borrow_mut();
-                // projects already listed keep theirs, plus the file's tags (an import never drops tags)
-                let retagged = merge_tags_from(&mut d.projects, &projects);
-                let added = merge_projects(&mut d.projects, projects);
-                merge_tag_colors(&mut d.settings.tag_colors, &colors, false);
-                let tags_note = if retagged > 0 { format!(" (tags added to {})", retagged) } else { String::new() };
-                format!("Imported: {} new project(s) added, {} already in the list{}.", added, total - added, tags_note)
-            }
-            IDNO => {
-                let n = projects.len();
-                let mut d = self.data.borrow_mut();
-                d.projects = projects;
-                merge_tag_colors(&mut d.settings.tag_colors, &colors, true);
-                drop(d);
-                self.forget_view();
-                format!("Imported: list replaced with {} project(s).", n)
-            }
+        let replace = match choice {
+            IDYES => false,
+            IDNO => true,
             _ => return,
         };
+        let report = apply_import(&mut self.data.borrow_mut(), &raw, projects, replace);
+        if replace {
+            self.forget_view();
+        }
+        let msg = import_message(&report, replace);
         self.persist();
         self.render();
         self.set_status(&format!("{} Click \"Check for updates\" to refresh them.", msg));
@@ -2306,7 +2348,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
         };
         let payload = {
             let d = self.data.borrow();
-            build_export(&d.projects, &d.settings.tag_colors, &now_iso())
+            build_export(&d.projects, &d.settings, &now_iso())
         };
         let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
         match write_atomic(std::path::Path::new(&path), &text) {
@@ -2334,6 +2376,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_FAV, if sel.iter().all(|s| s.2) { "Remove from favorites" } else { "Add to favorites" }, 0);
             add(M_TAGS, "Edit tags...\tCtrl+T", 0);
+            let sub = self.move_submenu(&self.selected_keys());
+            AppendMenuW(menu, MF_POPUP, sub as usize, w("Move to tab").as_ptr());
             // Remove tag > the tags of the selected projects (taken off those projects only; renaming
             // or deleting a tag in every project is in Tag settings)
             let all = all_tags(&self.data.borrow().projects);
@@ -2385,6 +2429,10 @@ Remove them from the list? (Projects you added yourself are never removed.)",
     }
 
     fn run_menu_command(&self, cmd: u32) {
+        if cmd == M_MOVE_NEW || (M_MOVE_NONE..M_MOVE_BASE + MAX_TABS as u32).contains(&cmd) {
+            self.move_selected_to(cmd);
+            return;
+        }
         match cmd {
             M_OPEN => self.open_release(),
             M_REPO => self.open_repo(),
@@ -3153,11 +3201,25 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
             }
             app.draw_progress(wp as HDC);
+            app.draw_tabs(wp as HDC);
             1
         }
         WM_LBUTTONDOWN => {
             // a click in the frame but outside the edit still focuses the edit
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            match app.tab_at(x, y) {
+                Some(Some(name)) => {
+                    app.select_tab(&name);
+                    return 0;
+                }
+                Some(None) => {
+                    if let Some(name) = app.new_tab() {
+                        app.select_tab(&name);
+                    }
+                    return 0;
+                }
+                None => {}
+            }
             let c = app.ctl.get();
             for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
                 if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
@@ -3201,6 +3263,16 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             0
         }
         WM_CONTEXTMENU => {
+            if wp as HWND == hwnd && lp != -1 {
+                // right click on a tab
+                let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                let screen = pt;
+                ScreenToClient(hwnd, &mut pt);
+                if let Some(Some(name)) = app.tab_at(pt.x, pt.y) {
+                    app.tab_menu(&name, screen.x, screen.y);
+                    return 0;
+                }
+            }
             if wp as HWND == app.ctl.get().status {
                 let (mut x, mut y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
                 if lp == -1 {

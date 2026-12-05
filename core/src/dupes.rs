@@ -214,6 +214,7 @@ pub fn merge_duplicates_keeping(projects: &mut Vec<Project>, keys: &[String], ke
     let favorite = members.iter().any(|&i| projects[i].favorite);
     let by_hand = members.iter().any(|&i| !projects[i].starred);
     let custom = projects[keep].custom_name.clone().or_else(|| others.iter().find_map(|&i| projects[i].custom_name.clone()));
+    let tab = projects[keep].tab.clone().or_else(|| others.iter().find_map(|&i| projects[i].tab.clone()));
     let topics = if projects[keep].topics.is_empty() { others.iter().map(|&i| projects[i].topics.clone()).find(|t| !t.is_empty()).unwrap_or_default() } else { projects[keep].topics.clone() };
     let removed: Vec<String> = others.iter().map(|&i| format!("{}/{}", projects[i].owner, projects[i].repo)).collect();
     {
@@ -223,6 +224,7 @@ pub fn merge_duplicates_keeping(projects: &mut Vec<Project>, keys: &[String], ke
         k.starred = !by_hand;
         k.custom_name = custom;
         k.topics = topics;
+        k.tab = tab;
     }
     let kept = format!("{}/{}", projects[keep].owner, projects[keep].repo);
     let drop: std::collections::HashSet<String> = others.iter().map(|&i| project_key(&projects[i])).collect();

@@ -243,7 +243,7 @@ fn import_merge_export() {
     assert_eq!(mine.len(), 2);
     assert_eq!(mine[0].custom_name, None);
     // export has no token
-    let e = build_export(&mine, &Default::default(), "2026-11-19T10:00:00").to_string();
+    let e = build_export(&mine, &Settings::default(), "2026-11-19T10:00:00").to_string();
     assert!(!e.contains("token") && e.contains("\"format\":2"));
 }
 
@@ -547,7 +547,7 @@ fn other_host_projects_storage_and_compat() {
     let raw = json!({"projects": [n.clone(), gh.clone(), "owner/x", "https://git.example.org/o/r", "garbage"]});
     let (imp, skipped) = parse_import(&raw).unwrap();
     assert_eq!((imp.len(), skipped), (3, 2));
-    let (again, _) = parse_import(&build_export(&imp, &Default::default(), "2026-11-22T00:00:00")).unwrap();
+    let (again, _) = parse_import(&build_export(&imp, &Settings::default(), "2026-11-22T00:00:00")).unwrap();
     assert_eq!(again.iter().map(project_key).collect::<Vec<_>>(), imp.iter().map(project_key).collect::<Vec<_>>());
 }
 
@@ -1096,10 +1096,10 @@ mod tag_tests {
         let mut colors = std::collections::BTreeMap::new();
         set_tag_color(&mut colors, "Gaming", Some(4));
         set_tag_color(&mut colors, "Unused", Some(1));
-        let v = build_export(&mine, &colors, "2026-11-28T00:00:00");
+        let v = build_export(&mine, &Settings { tag_colors: colors.clone(), ..Settings::default() }, "2026-11-28T00:00:00");
         let got = parse_import_colors(&v);
         assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![("gaming".to_string(), 4)]); // only tags in the export
-        assert!(build_export(&mine, &Default::default(), "x").get("tag_colors").is_none());
+        assert!(build_export(&mine, &Settings::default(), "x").get("tag_colors").is_none());
         // the export still imports as a project list
         assert_eq!(parse_import(&v).unwrap().0.len(), 3);
 
@@ -1371,6 +1371,24 @@ mod v26 {
         d.settings.tag_rules = rules.clone();
         assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.tag_rules, rules);
         assert!(normalize_rules(Some(&json!([{"tags": [], "words": ["x"]}, {"tags": ["A"], "words": []}, "junk"]))).is_empty());
+
+        // rules travel in an export, and also come from a whole projects.json
+        let ex = build_export(&[], &Settings { tag_rules: rules.clone(), ..Settings::default() }, "x");
+        assert_eq!(parse_import_rules(&ex), rules);
+        assert!(build_export(&[], &Settings::default(), "x").get("tag_rules").is_none());
+        assert_eq!(parse_import_rules(&serde_json::from_str::<Value>(&data_to_json(&d)).unwrap()), rules);
+        assert!(parse_import_rules(&json!({"projects": []})).is_empty());
+
+        // merging never drops a rule or a word; same tags in another case/order = the same rule
+        let (mut mine, _) = parse_rules_text("Games, Port: recomp*
+Emu: emulator");
+        let (theirs, _) = parse_rules_text("port, games: native port, recomp*
+Tools: cli");
+        assert_eq!(merge_rules(&mut mine, &theirs), 2);
+        assert_eq!(rules_to_text(&mine), "Games, Port: recomp*, native port
+Emu: emulator
+Tools: cli");
+        assert_eq!(merge_rules(&mut mine, &theirs), 0);
     }
 
     #[test]
@@ -1525,4 +1543,177 @@ mod star_sync {
         assert!(!off.settings.stars_two_way);
         assert!(!serde_json::to_string(&off).unwrap().contains("stars_two_way")); // off: not written
     }
+}
+
+#[test]
+fn tabs_add_rename_delete_move() {
+    let mut tabs: Vec<Tab> = Vec::new();
+    let mut ps = vec![proj("a", "one"), proj("b", "two"), proj("c", "three")];
+    assert_eq!(add_tab(&mut tabs, "  Games ").unwrap(), "Games");
+    assert_eq!(add_tab(&mut tabs, "Tools").unwrap(), "Tools");
+    assert_ne!(tabs[0].color, tabs[1].color); // new tabs get distinct colours
+    assert!(add_tab(&mut tabs, "games").is_err()); // same name, any case
+    assert!(add_tab(&mut tabs, "all").is_err()); // reserved for the built-in tab
+    assert!(add_tab(&mut tabs, " , ").is_err());
+
+    let keys = vec![project_key(&ps[0]), project_key(&ps[1])];
+    assert_eq!(move_to_tab(&mut ps, &tabs, &keys, "GAMES"), 2);
+    assert_eq!(ps[0].tab.as_deref(), Some("Games")); // the tab's own spelling
+    assert_eq!(move_to_tab(&mut ps, &tabs, &keys, "Games"), 0); // already there
+    assert_eq!(move_to_tab(&mut ps, &tabs, &keys, "Nope"), 0); // unknown tab: nothing moves
+    assert!(in_tab(&ps[0], "games") && in_tab(&ps[0], "") && !in_tab(&ps[2], "Games"));
+    assert_eq!(tab_keys(&ps, "Games").len(), 2);
+    assert_eq!(tab_keys(&ps, "").len(), 3);
+    ps[0].latest = Some(rel(2, "v2", "2026-01-01"));
+    assert_eq!(tab_stats(&ps, &tabs), vec![(3, 1), (2, 1), (0, 0)]);
+
+    assert!(rename_tab(&mut tabs, &mut ps, "games", "tools").is_err()); // would clash
+    assert_eq!(rename_tab(&mut tabs, &mut ps, "games", "Play").unwrap(), "Play");
+    assert_eq!(ps[1].tab.as_deref(), Some("Play"));
+    assert!(shift_tab(&mut tabs, "Tools", -1));
+    assert_eq!(tabs[0].name, "Tools");
+    assert!(!shift_tab(&mut tabs, "Tools", -1));
+    set_tab_color(&mut tabs, "play", 11);
+    assert_eq!(tabs[1].color, 11);
+
+    assert_eq!(delete_tab(&mut tabs, &mut ps, "Play"), 2);
+    assert!(ps.iter().all(|p| p.tab.is_none())); // projects are kept, only in All now
+    assert_eq!(tabs.len(), 1);
+}
+
+#[test]
+fn tabs_saved_exported_and_imported() {
+    let mut d = Data::default();
+    d.projects = vec![proj("a", "one"), proj("b", "two")];
+    add_tab(&mut d.settings.tabs, "Games").unwrap();
+    set_tab_color(&mut d.settings.tabs, "Games", 4);
+    let keys = vec![project_key(&d.projects[0])];
+    move_to_tab(&mut d.projects, &d.settings.tabs, &keys, "Games");
+    d.settings.tab = "Games".into();
+
+    // saved and read back
+    let back = parse_data(&data_to_json(&d)).unwrap();
+    assert_eq!(back.settings.tabs, d.settings.tabs);
+    assert_eq!(back.projects, d.projects);
+    assert_eq!(back.settings.tab, "Games");
+    // no tabs: nothing written
+    assert!(!data_to_json(&Data::default()).contains("\"tabs\""));
+
+    // a file naming a tab that is not in its list gets the tab; an unknown current tab falls back to All
+    let odd = parse_data(r#"{"settings": {"tab": "Gone"}, "projects": [{"owner": "o", "repo": "r", "tab": " Music "}]}"#).unwrap();
+    assert_eq!(odd.settings.tabs.len(), 1);
+    assert_eq!(odd.settings.tabs[0].name, "Music");
+    assert_eq!(odd.projects[0].tab.as_deref(), Some("Music"));
+    assert_eq!(odd.settings.tab, "");
+    assert!(normalize_tabs(Some(&json!([{"name": "A", "color": 99}, {"name": "a"}, {"name": "All"}, "junk"]))).len() == 1);
+
+    // export carries the tabs and each project's tab; merging adds missing tabs and keeps mine
+    let ex = build_export(&d.projects, &d.settings, "x");
+    let incoming = parse_import_tabs(&ex);
+    assert_eq!(incoming, d.settings.tabs);
+    let mut mine = vec![Tab { name: "games".into(), color: 1 }];
+    assert_eq!(merge_tabs(&mut mine, &incoming), 0);
+    assert_eq!(mine[0].color, 1);
+    let mut theirs = parse_import(&ex).unwrap().0;
+    assert_eq!(theirs[0].tab.as_deref(), Some("Games"));
+    reconcile_tabs(&mut mine, &mut theirs);
+    assert_eq!(theirs[0].tab.as_deref(), Some("games")); // follows my spelling
+    // a whole projects.json works too
+    assert_eq!(parse_import_tabs(&serde_json::from_str::<Value>(&data_to_json(&d)).unwrap()), d.settings.tabs);
+
+    // merging duplicates keeps a tab
+    let mut ps = vec![proj("x", "dup"), proj("x2", "dup")];
+    ps[1].tab = Some("Games".into());
+    let k: Vec<String> = ps.iter().map(project_key).collect();
+    merge_duplicates_keeping(&mut ps, &k, Some("x/dup"));
+    assert_eq!(ps[0].tab.as_deref(), Some("Games"));
+}
+
+#[test]
+fn import_merge_and_replace_everything() {
+    let mut src = Data::default();
+    src.projects = vec![proj("a", "one"), proj("b", "two")];
+    add_tab(&mut src.settings.tabs, "Games").unwrap();
+    let k = vec![project_key(&src.projects[0])];
+    move_to_tab(&mut src.projects, &src.settings.tabs, &k, "Games");
+    src.projects[0].tags = vec!["fun".into()];
+    set_tag_color(&mut src.settings.tag_colors, "fun", Some(3));
+    src.settings.tag_rules = parse_rules_text("Emu: emulator").0;
+    let raw = build_export(&src.projects, &src.settings, "x");
+
+    // merge into a list that has one of the projects and a tab of its own
+    let mut mine = Data::default();
+    mine.projects = vec![proj("b", "two"), proj("z", "mine")];
+    add_tab(&mut mine.settings.tabs, "Work").unwrap();
+    let r = apply_import(&mut mine, &raw, parse_import(&raw).unwrap().0, false);
+    assert_eq!((r.added, r.already, r.rules, r.tabs), (1, 1, 1, 1));
+    assert_eq!(mine.projects.len(), 3);
+    assert_eq!(mine.settings.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["Work", "Games"]);
+    assert_eq!(mine.projects.iter().find(|p| p.repo == "one").unwrap().tab.as_deref(), Some("Games"));
+    assert_eq!(mine.settings.tag_colors.get("fun"), Some(&3));
+    assert_eq!(import_message(&r, false), "Imported: 1 new, 1 already in the list. 1 auto-tag rule added or extended. 1 tab added.");
+
+    // replace
+    let mut mine2 = Data::default();
+    mine2.projects = vec![proj("z", "mine")];
+    add_tab(&mut mine2.settings.tabs, "Work").unwrap();
+    mine2.settings.tab = "Work".into();
+    let r = apply_import(&mut mine2, &raw, parse_import(&raw).unwrap().0, true);
+    assert_eq!(mine2.projects, src.projects);
+    assert_eq!(mine2.settings.tabs, src.settings.tabs);
+    assert_eq!(mine2.settings.tab, ""); // "Work" is gone: back to All
+    assert_eq!(import_message(&r, true), "Imported: list replaced with 2 projects. Auto-tag rules replaced (1). Tabs replaced (1).");
+
+    // an old export (projects only) replaces the list but keeps my rules and tabs
+    let mut mine3 = Data::default();
+    add_tab(&mut mine3.settings.tabs, "Work").unwrap();
+    let old = json!({"projects": [{"owner": "o", "repo": "r"}]});
+    apply_import(&mut mine3, &old, parse_import(&old).unwrap().0, true);
+    assert_eq!(mine3.settings.tabs.len(), 1);
+}
+
+#[test]
+fn tab_colours_readable_with_white_text() {
+    // WCAG contrast ratio against white
+    fn lum(c: u32) -> f64 {
+        let ch = |s: u32| {
+            let v = ((c >> s) & 0xFF) as f64 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    }
+    let contrast = |c: u32| 1.05 / (lum(c) + 0.05);
+    assert_eq!(TAB_COLORS.len(), TAG_COLOR_NAMES.len()); // one per colour name
+    for (i, &c) in TAB_COLORS.iter().chain(std::iter::once(&ALL_TAB_COLOR)).enumerate() {
+        assert!(contrast(c) >= 4.5, "tab colour {} (#{:06X}) has contrast {:.2} with white", i, c, contrast(c));
+    }
+    assert_eq!(tab_rgb(12), TAB_COLORS[0]);
+}
+
+#[test]
+fn manual_order_by_dragging() {
+    let mut ps = vec![proj("o", "c"), proj("o", "a"), proj("o", "b")];
+    // "manual" shows the list as stored
+    assert_eq!(sort_order(&ps, "manual", true), vec![0, 1, 2]);
+    // switching to manual keeps what was on screen (here: A-Z by name)
+    adopt_order(&mut ps, "name", true);
+    let names = |ps: &[Project]| ps.iter().map(|p| p.repo.clone()).collect::<Vec<_>>().join("");
+    assert_eq!(names(&ps), "abc");
+    // drag c before a, then a after b
+    assert!(move_project(&mut ps, "o/c", "o/a", false));
+    assert_eq!(names(&ps), "cab");
+    assert!(move_project(&mut ps, "o/a", "o/b", true));
+    assert_eq!(names(&ps), "cba");
+    // dropping where it already is, on itself, or next to something unknown changes nothing
+    assert!(!move_project(&mut ps, "o/b", "o/a", false));
+    assert!(!move_project(&mut ps, "o/b", "o/b", true));
+    assert!(!move_project(&mut ps, "o/b", "o/zzz", true));
+    assert_eq!(names(&ps), "cba");
+    // the order is saved and read back, and "manual" is a valid saved sort
+    let mut d = Data::default();
+    d.projects = ps.clone();
+    d.settings.sort_col = "manual".into();
+    let back = parse_data(&data_to_json(&d)).unwrap();
+    assert_eq!(names(&back.projects), "cba");
+    assert_eq!(back.settings.sort_col, "manual");
 }

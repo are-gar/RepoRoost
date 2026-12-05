@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.1.0] - 2026-12-05
+
+🐣 **Tabs, and RepoRoost for Android.** Windows 1.1.0 and the first Android release (Android 1.0.0, see below) read and write the same `projects.json` / export format. The file format number (`"min_version"`) stays `2.6.0`: the new fields are ones older versions keep untouched when they save.
+
+### Tabs
+- Group projects into your own **tabs**, shown as a strip of coloured pills between the filter row and the list. **All** always shows every project; each of your tabs shows the projects moved into it. A project is in at most one tab.
+- **Check for updates checks the tab you're on** (on *All*: everything; only a full check counts as a sync). Each tab shows its number of updates (`Games · 3`).
+- Click a tab to show it; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle through them. Right-click a tab: *Check this tab*, *Rename...*, *Color* (12 colours), *Move left / right*, *Delete tab...* (its projects stay under All), *New tab...*. The "+" pill adds a tab.
+- Move projects with right-click > **Move to tab** (or *No tab (only in All)*, or *New tab...*). Projects added while a tab is shown go into that tab. *Merge duplicates* keeps a tab.
+- Tabs are filled with their colour and white text; every tab colour has at least 4.5:1 contrast with white (checked by a test). The tab shown gets a ring and bold text.
+- New fields: `"tabs"` and `"tab"` (the tab shown) in `settings`, `"tab"` on a project.
+
+### Import and export
+- Exports now carry the **auto-tag rules** and the **tabs** (with each project's tab), next to the projects, tags and tag colours. Older versions read such a file and ignore the extras.
+- Import says how many rules and tabs a file has. **Merge** adds rules you lack (a rule for the same tags gets the words it lacks) and tabs you lack; **Replace** uses the file's rules and tabs (a file without any leaves yours alone).
+- Merge and Replace now behave the same in the Windows and Android apps (one shared implementation).
+
+### Also
+- New sort `"manual"` (*My order*, set by dragging on Android): the list's own order. The Windows app shows it when the file uses it.
+- The platform-neutral logic moved to its own crate, `core/` (`reporoost-core`), which the Windows and Android apps share. `cargo test -p reporoost-core` runs the tests.
+
+## [Android 1.0.0] - 2026-12-05
+
+📱 **First release of RepoRoost for Android** (Android 8.0 and newer), built on the same core as the Windows app. `RepoRoost-Android-1.0.0.apk`.
+
+- The list with update highlights, tag pills, search, the status filter, tag filters and sorting. Tap a project for its menu: open the release page or repository, mark as seen, check now, move to tab, edit tags, rename, favorite, remove.
+- **Tabs** as a scrollable row of coloured pills: tap to show, swipe the list sideways for the next one, long-press for the tab menu.
+- **Tap and hold a project to drag it**: a line shows where it will land between two others (the list then uses *My order*), or drop it on a tab to move it there (*All*: out of its tab; *+*: a new tab).
+- Add projects from GitHub, GitLab, Codeberg, Gitea and Forgejo, or **share a link** to RepoRoost from the browser.
+- **Background checks** (every hour to once a day) with a notification for new releases; checking on launch can be turned off.
+- **Import / Export** in the Windows app's format (Merge or Replace), through Android's file picker.
+- Settings: optional GitHub token (kept in the app's private storage, never exported), **Theme** (Follow the system, Light, Dark, Black (OLED)), update highlight colour, topics as tags.
+- HTTPS goes through Android's own network stack, so the phone's certificates and proxy settings apply.
+
 ## [1.0.0] - 2026-12-04
 
 🐔 **First release as RepoRoost.** RepoRoost starts its own version numbers at 1.0. It contains everything listed below, from GitHub Release Tracker 2.6.0 and earlier. The data file's `"min_version"` is a file format number that stays on the old numbering (`2.6.0`), so RepoRoost 1.0 opens and saves files from the 2.6 builds, and they open its files.

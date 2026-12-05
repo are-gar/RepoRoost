@@ -5,17 +5,48 @@
 <h1 align="center">🐔 RepoRoost 🐔</h1>
 
 <p align="center">
-  <b>🐣 New releases from the projects you follow, in one small Windows app. 🐣</b><br>
+  <b>🐣 New releases from the projects you follow, on Windows and Android. 🐣</b><br>
   GitHub · GitLab · Codeberg · Gitea · Forgejo · self-hosted servers
 </p>
 
-Keep an eye on new releases without visiting each page. Paste a repository link, press *Check for updates*, and anything with a newer release lights up. No account or token needed, no installer, no registry entries: a single portable `.exe`.
+Keep an eye on new releases without visiting each page. Paste a repository link, press *Check for updates*, and anything with a newer release lights up. No account or token needed.
+
+- **Windows:** a single portable `.exe`. No installer, no registry entries.
+- **Android:** a small app for Android 8.0 and newer, with background checks that notify you of new releases. Move your list between the two with *Export* and *Import*.
 
 RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. RepoRoost builds on it with features for organising a large list.
 
-![RepoRoost's main window: a list of projects with coloured tag pills; five rows with a new release are highlighted green](docs/screenshots/main.png)
+![RepoRoost's main window in light mode: tabs All, Games, Self-hosted and Tools above a list of projects with coloured tag pills; seven rows with a new release are highlighted green](docs/screenshots/main.png)
 
 <sub>Screenshots use a demo list of well-known open-source projects.</sub>
+
+## 📱 RepoRoost for Android
+
+The same list on your phone, using the same core as the Windows app.
+
+- **Tabs** as a scrollable row of coloured pills. Tap one to show it, swipe the list sideways for the next, long-press for its menu.
+- **Tap and hold a project to drag it.** A line shows where it will land; drop it on a tab to move it there.
+- **Background checks** (hourly to daily) with a notification for new releases.
+- **Share a link** from your browser to add a project.
+- **Light, Dark and Black (OLED)** themes, or follow the system.
+- *Import* a list exported from Windows (or *Export* one back), with tags, colours, rules and tabs. Merge or Replace.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: the tab row (All, Games, Self-hosted, Tools) above projects with update highlights and tag pills"></td>
+    <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging pcsx2: a small name pill follows the finger and a blue line shows where it will land"></td>
+    <td><img src="docs/screenshots/android-menu.png" width="200" alt="A project's menu: open the release page or repository, mark as seen, check now, move to tab, edit tags, rename, favorite, remove"></td>
+    <td><img src="docs/screenshots/android-black.png" width="200" alt="The Black (OLED) theme on the Games tab"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Tabs and updates</sub></td>
+    <td align="center"><sub>Drag to rearrange</sub></td>
+    <td align="center"><sub>Project menu</sub></td>
+    <td align="center"><sub>Black (OLED) theme</sub></td>
+  </tr>
+</table>
+
+To install, download `RepoRoost-Android-<version>.apk` from [Releases](https://github.com/are-gar/RepoRoost/releases) and open it on your phone (Android asks you to allow installs from that app once).
 
 ## 🐓 What RepoRoost adds
 
@@ -27,6 +58,11 @@ Give projects your own tags, shown as coloured pills (12 colours). Click a pill 
 Renaming or deleting a tag in *every* project lives in its own window, so a slip of the mouse can't wipe a tag out. It lists every tag with its project count.
 
 <p align="center"><img src="docs/screenshots/tag-settings.png" width="460" alt="The Tag settings window: every tag with its project count, and buttons Rename for all projects and Delete from all projects"></p>
+
+### 🐣 Tabs
+Group projects into your own tabs (Games, Tools, Work...) with a colour each. **All** always shows every project; each of your tabs shows only the projects moved into it (right-click > *Move to tab*). *Check for updates* checks just the tab you're on, and each tab shows how many updates it has. Right-click a tab to check it, rename it, recolour it, move it or delete it (its projects stay under All). Projects added while a tab is shown go into that tab.
+
+<p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab: Check this tab, Rename, Color, Move left, Move right, Delete tab, New tab"></p>
 
 ### 🥚 Auto-tag rules
 Write one rule per line, `Tags: words`, and every project you add or star-sync is tagged for you. Words match whole words in any case, and `recomp*` matches the start of a word. *Apply to all projects...* previews what would change first. Rules only ever add tags.
@@ -61,7 +97,7 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 - **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star hand-added projects...* stars the GitHub projects you added by hand before, after asking. A note under the setting says what each mode does and which token it needs. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
 
 **Checking for updates**
-- *Check for updates* looks at every project. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
+- *Check for updates* looks at every project in the tab you're on (on *All*: every project). A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
 - While it runs, the bottom bar shows a progress bar and what's happening (`Checking 124 of 515 (23%) · owner/repo · 3 updates so far`), the taskbar button fills up, and rows not reached yet read *Checking...*. **Stop** ends it early; projects already checked keep their results. *Sync stars* shows the pages read so far and can be stopped too (nothing changes then).
 - *Mark as seen* clears the highlight once you've dealt with it.
 - Right-click > *Check selected* re-checks just the rows you picked.
@@ -86,7 +122,7 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 
 **Everything else**
 - Double-click a row (or *Open release page*) to open the release in your browser.
-- *Import / Export* saves or loads the list as `.json`, merging or replacing. Tags and tag colours travel with it; the token never does.
+- *Import / Export* saves or loads the list as `.json`, merging or replacing. Tags, tag colours, auto-tag rules and tabs travel with it; the token never does. The same file moves a list between Windows and Android.
 - The moon / sun button at the bottom right switches dark and light mode (it starts with your Windows theme).
 - The window remembers its size, position, monitor and maximized state. Columns scale with the window; drag a header border to change their proportions. Sharp at any display scale.
 
@@ -105,6 +141,8 @@ The app only reads release information. It never downloads or installs anything.
 | Jump to the top / bottom | **Home** / **End** |
 | Rename the selected project | **F2** (**Enter** saves, **Esc** cancels) |
 | Edit tags of the selection | **Ctrl+T** |
+| Next / previous tab | **Ctrl+Tab** / **Ctrl+Shift+Tab** |
+| Tab menu (check, rename, colour, move, delete) | Right-click a tab |
 | Open the release page | Double-click any column except Project and Tags |
 | Remove the selection | **Delete** (asks first) |
 | Row menu | Right-click a row (it gets selected if it wasn't) |
@@ -136,22 +174,33 @@ You need [Rust](https://rustup.rs) (the default MSVC option) and **Build Tools f
 2. Run `build.bat`.
 3. Find the results in `dist\`: `RepoRoost.exe`, its `.sha256`, and `release-notes-vX.Y.Z.md`.
 
-Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `target\release\RepoRoost.exe`. See [RELEASING.md](RELEASING.md) for publishing a release.
+Or by hand: `cargo test -p reporoost-core` runs the tests, `cargo build --release` builds `target\release\RepoRoost.exe`. See [RELEASING.md](RELEASING.md) for publishing a release.
+
+### Android
+
+`build-android.bat` builds `dist\RepoRoost-Android-<version>.apk`, an installable app for Android 8.0 and newer. It needs Rust, a JDK 17+ and the Android SDK with build-tools, `platforms;android-34` and an NDK (no Gradle or Android Studio). The Android app uses the same core (`core/`) through a small JNI bridge (`android/rust`); its screens are in `android/app`. Its version is its own, in `android/rust/Cargo.toml`.
+
+On a phone, dropping a dragged project between two others rearranges the list (it switches to *Sort by > My order*); dropping it on *All* takes it out of its tab, and on *+* puts it in a new tab.
+
+The first build creates a signing key in `android\signing\`. **Keep a backup of that folder**: phones that have the app installed only accept updates signed with the same key. It is never committed.
 
 ## 🐥 Where things are
 
 | Path | Contents |
 |---|---|
-| `src/lib.rs` | Core logic with no Windows code: parsing, release lookup, update detection, import / export, sorting |
-| `src/tags.rs` | Tag logic: cleaning, search, rename / delete, colours, pill layout |
-| `src/rules.rs` | Auto-tag rule format and matching |
-| `src/dupes.rs` | Duplicate detection, merging and rename following |
-| `src/tests.rs` | Unit tests for all of the above |
-| `src/ui.rs`, `src/ui/tags.rs`, `src/dialogs.rs` | The Win32 windows |
+| `core/src/lib.rs` | Core logic, crate `reporoost-core` (no Windows code, so it can also back other ports such as Android): parsing, release lookup, update detection, import / export, sorting |
+| `core/src/tags.rs` | Tag logic: cleaning, search, rename / delete, colours, pill layout |
+| `core/src/rules.rs` | Auto-tag rule format and matching |
+| `core/src/dupes.rs` | Duplicate detection, merging and rename following |
+| `core/src/tabs.rs` | Tabs: add / rename / delete / colour, moving projects, import merging |
+| `core/src/tests.rs` | Unit tests for all of the above |
+| `src/ui.rs`, `src/ui/tags.rs`, `src/ui/tabs.rs`, `src/dialogs.rs` | The Win32 windows (`tabs.rs`: the tab strip) |
 | `src/http.rs`, `src/winutil.rs` | HTTPS through WinHTTP; Windows helpers including token encryption |
+| `android/rust`, `android/app`, `android/build.ps1` | The Android app: JNI bridge to the core, Java screens, APK build script |
 | `app.rc`, `app.manifest`, `icon.ico`, `build.rs` | Icon, version info and manifest |
-| `docs/` | The icon at full size (`icon.png`, 1024 px) and the README screenshots |
+| `docs/` | The icon at full size (`icon.png`, 1024 px) and the README screenshots (Windows and Android) |
 | `build.bat`, `tools/release-notes.ps1`, `.github/workflows/build.yml` | Local build, release notes, cloud build |
+| `build-android.bat` | Android build (calls `android/build.ps1`) |
 
 ## 🥚 License
 
