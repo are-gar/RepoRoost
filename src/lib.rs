@@ -1740,9 +1740,19 @@ fn repo_info_from_api(r: &Value) -> Option<RepoInfo> {
 
 /// Every repository starred by `user` (or by the token's owner when `user` is blank), newest star first.
 pub fn fetch_starred(net: &dyn Net, user: &str, token: &str) -> Result<Vec<RepoInfo>, GitHubError> {
+    fetch_starred_with(net, user, token, &mut |_, _| true)
+}
+
+/// Like `fetch_starred`, calling `on_page(page, repositories so far)` before each page is read.
+/// When it returns false the read stops with `Err(GitHubError::Other("Stopped."))` (a partial
+/// star list must not be used: it would make every unread star look unstarred).
+pub fn fetch_starred_with(net: &dyn Net, user: &str, token: &str, on_page: &mut dyn FnMut(usize, usize) -> bool) -> Result<Vec<RepoInfo>, GitHubError> {
     let base = if user.is_empty() { "/user/starred".to_string() } else { format!("/users/{}/starred", user) };
     let mut out = Vec::new();
     for page in 1..=MAX_STAR_PAGES {
+        if !on_page(page, out.len()) {
+            return Err(GitHubError::Other("Stopped.".into()));
+        }
         let data = match net.api_get(&format!("{}?per_page=100&page={}", base, page), token) {
             Err(GitHubError::NotFound(_)) if !user.is_empty() => return Err(GitHubError::NotFound(format!("GitHub user \"{}\" was not found.", user))),
             r => r?,
@@ -1754,6 +1764,51 @@ pub fn fetch_starred(net: &dyn Net, user: &str, token: &str) -> Result<Vec<RepoI
         }
     }
     Ok(out)
+}
+
+/// How far an update check has got, for the status bar while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CheckProgress {
+    pub done: usize,
+    pub total: usize,
+    pub updates: usize,
+    pub errors: usize,
+}
+
+impl CheckProgress {
+    /// 0-100, rounded down (100 only when every project is done).
+    pub fn percent(&self) -> usize {
+        (self.done.min(self.total) * 100).checked_div(self.total).unwrap_or(100)
+    }
+
+    /// "Checking 124 of 515 (24%) · owner/repo · 3 updates, 1 error so far". `current` is the
+    /// project being checked now (left out when empty); the tally only once there is something.
+    pub fn text(&self, current: &str) -> String {
+        let mut s = format!("Checking {} of {} ({}%)", (self.done + 1).min(self.total), self.total, self.percent());
+        if !current.is_empty() {
+            s.push_str(&format!(" \u{b7} {}", current));
+        }
+        let mut parts = Vec::new();
+        if self.updates > 0 {
+            parts.push(format!("{} update{}", self.updates, if self.updates == 1 { "" } else { "s" }));
+        }
+        if self.errors > 0 {
+            parts.push(format!("{} error{}", self.errors, if self.errors == 1 { "" } else { "s" }));
+        }
+        if !parts.is_empty() {
+            s.push_str(&format!(" \u{b7} {} so far", parts.join(", ")));
+        }
+        s
+    }
+}
+
+/// The status bar text while the starred list is read, before page `page` (`so_far` read already).
+pub fn star_progress_text(who: &str, page: usize, so_far: usize) -> String {
+    if page <= 1 {
+        format!("Reading the starred repositories of {} ...", who)
+    } else {
+        format!("Reading the starred repositories of {}: page {} \u{b7} {} so far", who, page, so_far)
+    }
 }
 
 /// What a star sync would change.

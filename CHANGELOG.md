@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Progress
+- While *Check for updates* or *Sync stars* runs, the bottom bar shows a **progress bar** and live status: `Checking 124 of 515 (23%) · owner/repo · 3 updates, 1 error so far`, or the pages of stars read so far (a moving bar, as the number of stars is not known in advance).
+- **Stop** button next to the bar. A stopped check keeps the results it already has and says how many projects were not checked (it does not count as a sync). A stopped star sync changes nothing.
+- The **taskbar button** shows the same progress.
+- Rows the check has not reached yet read **Checking...** in the Status column. Projects are checked in the order the list shows them.
+
 ## [2.6.0] - 2026-12-04
 
 ### Token

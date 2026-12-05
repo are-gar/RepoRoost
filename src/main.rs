@@ -10,6 +10,7 @@ mod winutil;
 
 pub use github_release_tracker::*;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -22,6 +23,8 @@ pub static APP: AtomicPtr<ui::App> = AtomicPtr::new(std::ptr::null_mut());
 
 fn main() {
     unsafe {
+        // COM for the taskbar progress (ITaskbarList3); single-threaded, as a UI thread should be.
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         SetCurrentProcessExplicitAppUserModelID(w(APP_ID).as_ptr());
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,

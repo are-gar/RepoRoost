@@ -26,6 +26,7 @@ It is a single portable `.exe`: no installer, no registry entries.
 
 **Checking for updates**
 - *Check for updates* looks at every project. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
+- While it runs, the bottom bar shows a progress bar and what's happening (`Checking 124 of 515 (23%) · owner/repo · 3 updates so far`), the taskbar button fills up, and rows not reached yet read *Checking...*. **Stop** ends it early; projects already checked keep their results. *Sync stars* shows the pages read so far and can be stopped too (nothing changes then).
 - *Mark as seen* clears the highlight once you've dealt with it.
 - Right-click > *Check selected* re-checks just the rows you picked.
 - If a repository is deleted or made private, the row shows *Not found (deleted or private)*, keeps its last known release, and recovers on its own if the repository returns. A server error shows *Server down (HTTP 5xx). Try later.*

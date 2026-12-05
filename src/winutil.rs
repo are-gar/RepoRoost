@@ -159,3 +159,62 @@ pub fn unprotect_token(blob: &str) -> Option<String> {
     let plain = unsafe { dpapi(&bytes, false) }?;
     String::from_utf8(plain).ok()
 }
+
+/// The progress shown on the app's taskbar button (ITaskbarList3, called through its vtable:
+/// windows-sys has no COM wrappers).
+pub struct Taskbar(*mut c_void);
+
+pub const TBPF_NOPROGRESS: u32 = 0;
+pub const TBPF_INDETERMINATE: u32 = 1;
+pub const TBPF_NORMAL: u32 = 2;
+
+impl Taskbar {
+    /// None when the taskbar is not available (no Explorer shell, COM not initialised).
+    pub fn new() -> Option<Taskbar> {
+        use windows_sys::core::GUID;
+        use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+        const CLSID_TASKBARLIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
+        const IID_ITASKBARLIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
+        unsafe {
+            let mut p: *mut c_void = null_mut();
+            if CoCreateInstance(&CLSID_TASKBARLIST, null_mut(), CLSCTX_INPROC_SERVER, &IID_ITASKBARLIST3, &mut p) != 0 || p.is_null() {
+                return None;
+            }
+            let tb = Taskbar(p);
+            // vtable: IUnknown (0-2), ITaskbarList: HrInit 3, AddTab 4, DeleteTab 5, ActivateTab 6,
+            // SetActiveAlt 7; ITaskbarList2: MarkFullscreenWindow 8; ITaskbarList3:
+            // SetProgressValue 9, SetProgressState 10.
+            let init: unsafe extern "system" fn(*mut c_void) -> i32 = std::mem::transmute(tb.slot(3));
+            if init(p) != 0 {
+                return None; // dropped: released
+            }
+            Some(tb)
+        }
+    }
+
+    unsafe fn slot(&self, i: usize) -> *const c_void {
+        let vtable = *(self.0 as *const *const *const c_void);
+        *vtable.add(i)
+    }
+
+    /// `state` is one of the TBPF_ values; `done` / `total` are used with TBPF_NORMAL.
+    pub fn set(&self, hwnd: HWND, state: u32, done: u64, total: u64) {
+        unsafe {
+            let set_state: unsafe extern "system" fn(*mut c_void, HWND, u32) -> i32 = std::mem::transmute(self.slot(10));
+            set_state(self.0, hwnd, state);
+            if state == TBPF_NORMAL {
+                let set_value: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> i32 = std::mem::transmute(self.slot(9));
+                set_value(self.0, hwnd, done, total.max(1));
+            }
+        }
+    }
+}
+
+impl Drop for Taskbar {
+    fn drop(&mut self) {
+        unsafe {
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(self.slot(2));
+            release(self.0);
+        }
+    }
+}

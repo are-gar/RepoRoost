@@ -1387,3 +1387,54 @@ mod v26 {
         assert_eq!(plan, vec![(0, vec!["Games".to_string(), "Port".into()])]);
     }
 }
+
+mod progress {
+    use super::*;
+
+    #[test]
+    fn check_progress_text_and_percent() {
+        let mut p = CheckProgress { done: 0, total: 515, updates: 0, errors: 0 };
+        assert_eq!(p.percent(), 0);
+        assert_eq!(p.text(""), "Checking 1 of 515 (0%)");
+        p.done = 123;
+        assert_eq!(p.text("owner/repo"), "Checking 124 of 515 (23%) \u{b7} owner/repo");
+        p.updates = 1;
+        assert_eq!(p.text("a/b"), "Checking 124 of 515 (23%) \u{b7} a/b \u{b7} 1 update so far");
+        p.updates = 3;
+        p.errors = 1;
+        assert!(p.text("a/b").ends_with("3 updates, 1 error so far"));
+        p.updates = 0;
+        p.errors = 2;
+        assert!(p.text("a/b").ends_with("\u{b7} 2 errors so far"));
+        p.done = 515;
+        assert_eq!(p.percent(), 100);
+        assert!(p.text("").starts_with("Checking 515 of 515 (100%)")); // never "516 of 515"
+        assert_eq!(CheckProgress::default().percent(), 100); // nothing to check
+    }
+
+    #[test]
+    fn star_progress_and_stop() {
+        assert_eq!(star_progress_text("me", 1, 0), "Reading the starred repositories of me ...");
+        assert_eq!(star_progress_text("me", 3, 200), "Reading the starred repositories of me: page 3 \u{b7} 200 so far");
+        let page1: Vec<Value> = (0..100).map(|i| star(&format!("o/r{}", i))).collect();
+        let page2: Vec<Value> = (0..100).map(|i| star(&format!("p/r{}", i))).collect();
+        let net = MockNet::new(Err(GitHubError::not_found()))
+            .on("/users/me/starred?per_page=100&page=1", Ok(Value::Array(page1)))
+            .on("/users/me/starred?per_page=100&page=2", Ok(Value::Array(page2)))
+            .on("/users/me/starred?per_page=100&page=3", Ok(json!([star("x/last")])));
+        // every page is announced with the count read so far
+        let mut seen = Vec::new();
+        let r = fetch_starred_with(&net, "me", "", &mut |page, so_far| {
+            seen.push((page, so_far));
+            true
+        })
+        .unwrap();
+        assert_eq!(r.len(), 201);
+        assert_eq!(seen, vec![(1, 0), (2, 100), (3, 200)]);
+        // stopping before page 2: an error, not a partial list, and page 2 is never requested
+        let calls_before = net.calls.borrow().len();
+        let r = fetch_starred_with(&net, "me", "", &mut |page, _| page < 2);
+        assert!(matches!(r, Err(GitHubError::Other(m)) if m == "Stopped."));
+        assert_eq!(net.calls.borrow().len() - calls_before, 1);
+    }
+}

@@ -49,8 +49,11 @@ pub const ID_STARS: i32 = 120;
 pub const ID_LASTSYNC: i32 = 121;
 pub const ID_FMODE: i32 = 122;
 pub const ID_SUGGEST: i32 = 123;
+pub const ID_STOP: i32 = 124;
 const TIMER_PENCIL: usize = 77;
 const TIMER_FILTER: usize = 78;
+/// Moves the busy bar while a star list is read (its length is not known in advance).
+const TIMER_PROGRESS: usize = 79;
 const M_KIND: u32 = 300; // 301..=307 pick a status filter
 const G_EDIT: u16 = 0xE70F;
 // popup menu ids
@@ -122,6 +125,7 @@ const G_FILTER: u16 = 0xE71C;
 const G_CLEAR: u16 = 0xE894;
 const G_SEARCH: u16 = 0xE721;
 const G_TAG: u16 = 0xE8EC;
+const G_STOP: u16 = 0xE71A;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -223,9 +227,23 @@ struct Brushes {
 
 pub enum Job {
     Added(Result<(RepoInfo, Option<Release>), String>),
-    /// `full`: every project was checked to the end (counts as a sync).
-    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, limit: Option<String>, skipped: usize, full: bool },
-    Stars { who: String, result: Result<Vec<RepoInfo>, String> },
+    /// `full`: every project was checked to the end (counts as a sync). `stopped`: the Stop button.
+    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, limit: Option<String>, skipped: usize, full: bool, stopped: bool },
+    Stars { who: String, result: Result<Vec<RepoInfo>, String>, stopped: bool },
+    /// An update check is about to check `current`; `finished` is the project it just checked.
+    Progress { progress: CheckProgress, current: String, finished: Option<String> },
+    /// The starred list is about to read page `page` (`so_far` repositories read).
+    StarPage { who: String, page: usize, so_far: usize },
+}
+
+/// What the progress bar in the bottom bar shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Prog {
+    Off,
+    /// Busy, length unknown (reading the starred list): a moving segment.
+    Busy,
+    /// `done` of `total`.
+    Part(usize, usize),
 }
 
 pub struct App {
@@ -283,6 +301,17 @@ pub struct App {
     protected_for: RefCell<String>,
     /// The file had the token in plain text (older version): saved once at startup, encrypted.
     migrate_token: Cell<bool>,
+    /// The progress bar in the bottom bar, where it is drawn, and the phase of the busy animation.
+    progress: Cell<Prog>,
+    progress_rect: Cell<RECT>,
+    anim: Cell<u32>,
+    /// Set by the Stop button; the running check or star sync looks at it between requests.
+    cancel: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// Keys of the projects the running check has not reached yet (their Status reads "Checking...").
+    checking: RefCell<std::collections::HashSet<String>>,
+    /// The taskbar button's progress (created the first time it is needed).
+    taskbar: RefCell<Option<Taskbar>>,
+    taskbar_tried: Cell<bool>,
 }
 
 fn null_ctl() -> Ctl {
@@ -418,6 +447,13 @@ impl App {
             token_lost: Cell::new(token_lost),
             protected_for: RefCell::new(protected_for),
             migrate_token: Cell::new(plain_in_file),
+            progress: Cell::new(Prog::Off),
+            progress_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            anim: Cell::new(0),
+            cancel: RefCell::new(None),
+            checking: RefCell::new(Default::default()),
+            taskbar: RefCell::new(None),
+            taskbar_tried: Cell::new(false),
         }
     }
 
@@ -632,6 +668,7 @@ impl App {
                 let _ = glyph;
                 mk("BUTTON", text, WS_TABSTOP | BS_OWNERDRAW as u32, 0, id);
             }
+            ShowWindow(GetDlgItem(hwnd, ID_STOP), SW_HIDE); // only while a check or star sync runs
             let list = mk(
                 "SysListView32", "",
                 WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT as u32 | LVS_OWNERDATA as u32 | LVS_SHOWSELALWAYS as u32 | LVS_EDITLABELS as u32,
@@ -860,6 +897,7 @@ impl App {
             let kind_w = self.button_width(hdc, "Show: Updates available");
             let clear_w = self.button_width(hdc, "Clear");
             let count_w = self.text_width(hdc, "0000 of 0000") + self.s(8);
+            let stop_w = self.button_width(hdc, "Stop");
             ReleaseDC(hwnd, hdc);
             // One batched move for every control: a single repaint pass instead of one per control.
             let mut batch = BeginDeferWindowPos(32);
@@ -909,8 +947,25 @@ impl App {
             mv(c.list, m, top, cw - 2 * m, ch - top - status_h - self.s(2));
             let tsz = self.s(28);
             mv(GetDlgItem(hwnd, ID_THEME), cw - m - tsz, ch - status_h + (status_h - tsz) / 2, tsz, tsz);
-            mv(c.last_sync, cw - m - tsz - gap - sync_w, ch - status_h, sync_w, status_h);
-            mv(c.status, m, ch - status_h, cw - 2 * m - tsz - 2 * gap - sync_w, status_h);
+            let sync_x = cw - m - tsz - gap - sync_w;
+            mv(c.last_sync, sync_x, ch - status_h, sync_w, status_h);
+            // While a check or star sync runs: [status text] [progress bar] [Stop] [last sync] [theme]
+            let mut status_right = sync_x - gap;
+            if self.progress.get() != Prog::Off {
+                let stop_h = self.s(24);
+                let stop_x = sync_x - gap - stop_w;
+                mv(GetDlgItem(hwnd, ID_STOP), stop_x, ch - status_h + (status_h - stop_h) / 2, stop_w, stop_h);
+                // the bar takes up to a fifth of the window, but leaves the status text room
+                let bar_w = ((cw / 5).clamp(self.s(120), self.s(260))).min(stop_x - gap - m - self.s(160)).max(0);
+                let bar_h = self.s(8);
+                let bar_x = stop_x - gap - bar_w;
+                let bar_y = ch - status_h + (status_h - bar_h) / 2;
+                self.progress_rect.set(RECT { left: bar_x, top: bar_y, right: bar_x + bar_w, bottom: bar_y + bar_h });
+                status_right = bar_x - gap;
+            } else {
+                self.progress_rect.set(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+            }
+            mv(c.status, m, ch - status_h, status_right - m, status_h);
             if !batch.is_null() {
                 EndDeferWindowPos(batch);
             }
@@ -922,6 +977,9 @@ impl App {
             // garbles the text; repaint the whole control (and its background) every time.
             RedrawWindow(c.status, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
             RedrawWindow(c.last_sync, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
+            // the bottom bar behind the progress bar is painted by this window (WM_ERASEBKGND)
+            let bottom = RECT { left: 0, top: ch - status_h, right: cw, bottom: ch };
+            RedrawWindow(hwnd, &bottom, null_mut(), RDW_INVALIDATE | RDW_ERASE);
             self.apply_columns();
         }
     }
@@ -1161,6 +1219,7 @@ impl App {
             2 => source_label(p),
             3 => release_label(p),
             4 => published_label(p),
+            5 if !self.checking.borrow().is_empty() && self.checking.borrow().contains(&project_key(p)) => "Checking...".to_string(),
             5 => status_text(p),
             6 => checked_label(p),
             _ => tags_label(p),
@@ -1302,6 +1361,121 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------------ progress
+    /// Show `pr` in the bottom bar and on the taskbar button. The Stop button is shown with it.
+    fn set_progress(&self, pr: Prog) {
+        let was = self.progress.get();
+        if was == pr {
+            return;
+        }
+        self.progress.set(pr);
+        let hwnd = self.hwnd.get();
+        unsafe {
+            if (was == Prog::Off) != (pr == Prog::Off) {
+                let stop = GetDlgItem(hwnd, ID_STOP);
+                if pr == Prog::Off && GetFocus() == stop {
+                    SetFocus(self.ctl.get().list);
+                }
+                EnableWindow(stop, 1);
+                ShowWindow(stop, if pr == Prog::Off { SW_HIDE } else { SW_SHOWNA });
+                self.layout();
+            }
+            if pr == Prog::Busy {
+                SetTimer(hwnd, TIMER_PROGRESS, 30, None);
+            } else {
+                KillTimer(hwnd, TIMER_PROGRESS);
+            }
+        }
+        self.redraw_progress();
+        self.update_taskbar();
+    }
+
+    fn update_taskbar(&self) {
+        if !self.taskbar_tried.get() {
+            self.taskbar_tried.set(true);
+            *self.taskbar.borrow_mut() = Taskbar::new();
+        }
+        if let Some(tb) = self.taskbar.borrow().as_ref() {
+            let hwnd = self.hwnd.get();
+            match self.progress.get() {
+                Prog::Off => tb.set(hwnd, TBPF_NOPROGRESS, 0, 0),
+                Prog::Busy => tb.set(hwnd, TBPF_INDETERMINATE, 0, 0),
+                Prog::Part(done, total) => tb.set(hwnd, TBPF_NORMAL, done as u64, total as u64),
+            }
+        }
+    }
+
+    fn redraw_progress(&self) {
+        let r = self.progress_rect.get();
+        if r.right > r.left {
+            unsafe {
+                RedrawWindow(self.hwnd.get(), &r, null_mut(), RDW_INVALIDATE | RDW_ERASE);
+            }
+        }
+    }
+
+    /// The progress bar: a rounded track with the done part (or, while busy, a moving segment)
+    /// in the accent colour. Painted on the window background (see WM_ERASEBKGND).
+    unsafe fn draw_progress(&self, hdc: HDC) {
+        let r = self.progress_rect.get();
+        let width = r.right - r.left;
+        if width <= 0 || self.progress.get() == Prog::Off {
+            return;
+        }
+        let p = self.pal();
+        let e = r.bottom - r.top; // fully rounded ends
+        let pill = |left: i32, right: i32, color: u32| {
+            if right <= left {
+                return;
+            }
+            let br = CreateSolidBrush(color);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            let (ob, op) = (SelectObject(hdc, br as HGDIOBJ), SelectObject(hdc, pen as HGDIOBJ));
+            RoundRect(hdc, left, r.top, right, r.bottom, e, e);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(br as HGDIOBJ);
+            DeleteObject(pen as HGDIOBJ);
+        };
+        pill(r.left, r.right, p.line);
+        match self.progress.get() {
+            Prog::Part(done, total) => {
+                let fill = if total == 0 { width } else { (width as i64 * done.min(total) as i64 / total as i64) as i32 };
+                if fill > 0 {
+                    pill(r.left, r.left + fill.max(e), p.sel_bg);
+                }
+            }
+            Prog::Busy => {
+                // a segment a third of the track wide sweeping left to right, about once a second
+                let seg = (width / 3).max(e);
+                let span = width + seg;
+                let x = (self.anim.get() as i64 * span as i64 / 40 % span as i64) as i32 - seg;
+                pill((r.left + x).max(r.left), (r.left + x + seg).min(r.right), p.sel_bg);
+            }
+            Prog::Off => {}
+        }
+    }
+
+    /// The Stop button: the running check or star sync stops before its next request. Projects
+    /// already checked keep their new state.
+    fn stop_running(&self) {
+        if let Some(flag) = self.cancel.borrow().as_ref() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.startup_chain.set(false); // no full check after a stopped star sync
+        unsafe {
+            EnableWindow(GetDlgItem(self.hwnd.get(), ID_STOP), 0);
+        }
+        self.set_status("Stopping ...");
+    }
+
+    /// A fresh Stop flag for a check or star sync that is starting.
+    fn new_cancel(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *self.cancel.borrow_mut() = Some(flag.clone());
+        flag
+    }
+
     // ------------------------------------------------------------------ actions
     fn add_project(&self) {
         if self.busy.get() {
@@ -1371,40 +1545,79 @@ impl App {
             return;
         }
         let only_selected = only.is_some();
-        let snapshot: Vec<(String, Option<String>, String, String, bool, String)> = self
-            .data
-            .borrow()
-            .projects
-            .iter()
-            .filter(|p| only.as_ref().map_or(true, |k| k.contains(&project_key(p))))
-            .map(|p| (p.host.clone().unwrap_or_default(), p.kind.clone(), p.owner.clone(), p.repo.clone(), p.include_prereleases, project_key(p)))
-            .collect();
+        // in list order as shown, so the "Checking..." rows clear from the top down
+        let snapshot: Vec<Project> = {
+            let data = self.data.borrow();
+            let view = self.view.borrow();
+            let wanted = |p: &Project| only.as_ref().map_or(true, |k| k.contains(&project_key(p)));
+            let mut seen = vec![false; data.projects.len()];
+            let mut out: Vec<Project> = Vec::new();
+            // the listed ones first, then any that the filter hides
+            for i in view.iter().copied().chain(0..data.projects.len()) {
+                if i < data.projects.len() && !seen[i] {
+                    seen[i] = true;
+                    if wanted(&data.projects[i]) {
+                        out.push(data.projects[i].clone());
+                    }
+                }
+            }
+            out
+        };
         if snapshot.is_empty() {
             self.set_status(if only_selected { "Select one or more projects first." } else { "Nothing to check - add a project first." });
             return;
         }
         let full = only.is_none();
         let token = self.token();
-        self.set_busy(true, Some(&format!("Checking {} project(s) ...", snapshot.len())));
+        let total = snapshot.len();
+        *self.checking.borrow_mut() = snapshot.iter().map(project_key).collect();
+        self.set_busy(true, Some(&CheckProgress { done: 0, total, updates: 0, errors: 0 }.text("")));
+        self.set_progress(Prog::Part(0, total));
+        unsafe {
+            InvalidateRect(self.ctl.get().list, null(), 0);
+        }
+        let cancel = self.new_cancel();
         let net = self.net.clone();
         let target = self.hwnd.get() as usize;
         std::thread::spawn(move || {
             let mut results = Vec::new();
             let mut limit = None;
-            let total = snapshot.len();
-            for (host, kind, owner, repo, inc, key) in snapshot {
-                match fetch_latest_for(&*net, &host, kind.as_deref(), &owner, &repo, &token, inc) {
-                    Ok(r) => results.push((key, r, None)),
+            let mut stopped = false;
+            let mut progress = CheckProgress { done: 0, total, updates: 0, errors: 0 };
+            let mut finished: Option<String> = None;
+            let now = now_iso();
+            for (i, p) in snapshot.iter().enumerate() {
+                if cancel.load(Ordering::SeqCst) {
+                    stopped = true;
+                    break;
+                }
+                progress.done = i;
+                post_job(target, Job::Progress { progress, current: repo_path(p), finished: finished.take() });
+                let key = project_key(p);
+                let host = p.host.clone().unwrap_or_default();
+                match fetch_latest_for(&*net, &host, p.kind.as_deref(), &p.owner, &p.repo, &token, p.include_prereleases) {
+                    Ok(r) => {
+                        let mut q = p.clone();
+                        apply_result(&mut q, r.clone(), None, &now);
+                        if has_update(&q) {
+                            progress.updates += 1;
+                        }
+                        results.push((key.clone(), r, None));
+                    }
                     Err(GitHubError::RateLimit(m)) => {
                         limit = Some(m); // a limit for the whole run, not an error of this project
                         break; // no point continuing
                     }
-                    Err(e) => results.push((key, None, Some(e.to_string()))),
+                    Err(e) => {
+                        progress.errors += 1;
+                        results.push((key.clone(), None, Some(e.to_string())));
+                    }
                 }
+                finished = Some(key);
             }
             let skipped = total - results.len();
-            let full = full && limit.is_none();
-            post_job(target, Job::Checked { results, rate: net.rate_remaining(), limit, skipped, full });
+            let full = full && limit.is_none() && !stopped;
+            post_job(target, Job::Checked { results, rate: net.rate_remaining(), limit, skipped, full, stopped });
         });
     }
 
@@ -1427,12 +1640,24 @@ impl App {
             return;
         }
         let who = if user.is_empty() { "your account".to_string() } else { user.clone() };
-        self.set_busy(true, Some(&format!("Reading the starred repositories of {} ...", who)));
+        self.set_busy(true, Some(&star_progress_text(&who, 1, 0)));
+        self.set_progress(Prog::Busy);
+        let cancel = self.new_cancel();
         let net = self.net.clone();
         let target = self.hwnd.get() as usize;
         std::thread::spawn(move || {
-            let result = fetch_starred(&*net, &user, &token).map_err(|e| e.to_string());
-            post_job(target, Job::Stars { who, result });
+            let mut on_page = |page: usize, so_far: usize| {
+                if cancel.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if page > 1 {
+                    post_job(target, Job::StarPage { who: who.clone(), page, so_far });
+                }
+                true
+            };
+            let result = fetch_starred_with(&*net, &user, &token, &mut on_page).map_err(|e| e.to_string());
+            let stopped = result.is_err() && cancel.load(Ordering::SeqCst);
+            post_job(target, Job::Stars { who, result, stopped });
         });
     }
 
@@ -1513,6 +1738,34 @@ Remove them from the list? (Projects you added yourself are never removed.)",
     }
 
     fn on_job(&self, job: Job) {
+        match job {
+            Job::Progress { progress, current, finished } => {
+                if !self.busy.get() {
+                    return; // late message from a finished run
+                }
+                if let Some(k) = finished {
+                    self.checking.borrow_mut().remove(&k);
+                    unsafe {
+                        InvalidateRect(self.ctl.get().list, null(), 0);
+                    }
+                }
+                if !self.cancel.borrow().as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    self.set_status(&progress.text(&current)); // keep "Stopping ..." once Stop was pressed
+                }
+                self.set_progress(Prog::Part(progress.done, progress.total));
+                return;
+            }
+            Job::StarPage { who, page, so_far } => {
+                if self.busy.get() && !self.cancel.borrow().as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    self.set_status(&star_progress_text(&who, page, so_far));
+                }
+                return;
+            }
+            job => self.on_result(job),
+        }
+    }
+
+    fn on_result(&self, job: Job) {
         let chained = matches!(job, Job::Stars { .. }) && self.startup_chain.get();
         self.handle_job(job);
         if chained {
@@ -1524,14 +1777,24 @@ Remove them from the list? (Projects you added yourself are never removed.)",
 
     fn handle_job(&self, job: Job) {
         self.set_busy(false, None);
+        self.set_progress(Prog::Off);
+        *self.cancel.borrow_mut() = None;
+        if !self.checking.borrow().is_empty() {
+            self.checking.borrow_mut().clear(); // stopped or rate-limited: the rest keep their old state
+            unsafe {
+                InvalidateRect(self.ctl.get().list, null(), 0);
+            }
+        }
         match job {
+            Job::Progress { .. } | Job::StarPage { .. } => {}
+            Job::Stars { stopped: true, .. } => self.set_status("Star sync stopped. Nothing was changed."),
             Job::Stars { result: Err(e), .. } => {
                 self.set_status("Could not read the starred repositories.");
                 if !self.startup_chain.get() {
                     message_box(self.hwnd.get(), &e, MB_OK | MB_ICONERROR);
                 }
             }
-            Job::Stars { who, result: Ok(list) } => {
+            Job::Stars { who, result: Ok(list), .. } => {
                 self.apply_star_sync(&who, list);
                 self.mark_synced();
                 self.persist();
@@ -1590,7 +1853,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 }
                 self.set_status(&msg);
             }
-            Job::Checked { results, rate, limit, skipped, full } => {
+            Job::Checked { results, rate, limit, skipped, full, stopped } => {
                 if full {
                     self.mark_synced();
                 }
@@ -1617,6 +1880,15 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 if let Some(m) = limit {
                     // unchecked projects keep their previous state
                     self.set_status(&format!("{} {} project(s) not checked.", m, skipped));
+                    return;
+                }
+                if stopped {
+                    let updates = self.data.borrow().projects.iter().filter(|p| has_update(p)).count();
+                    let mut msg = format!("Stopped after {} of {} project(s); the rest were not checked. {} update(s) available", results.len(), results.len() + skipped, updates);
+                    if errors > 0 {
+                        msg.push_str(&format!(", {} error(s)", errors));
+                    }
+                    self.set_status(&(msg + "."));
                     return;
                 }
                 let updates = self.data.borrow().projects.iter().filter(|p| has_update(p)).count();
@@ -2548,6 +2820,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             ID_REMOVE => self.remove_selected(),
             ID_SETTINGS => dialogs::show_settings(self),
             ID_THEME => self.toggle_theme(),
+            ID_STOP => self.stop_running(),
             ID_PENCIL => self.pencil_clicked(),
             ID_ENTRY => {
                 if notify == EN_SETFOCUS as u32 || notify == EN_KILLFOCUS as u32 {
@@ -2638,7 +2911,7 @@ fn post_job(target: usize, job: Job) {
     }
 }
 
-const BUTTONS: [(i32, u16, &str); 13] = [
+const BUTTONS: [(i32, u16, &str); 14] = [
     (ID_FMODE, G_SEARCH, ""),
     (ID_FKIND, G_FILTER, ""),
     (ID_FCLEAR, G_CLEAR, "Clear"),
@@ -2652,6 +2925,7 @@ const BUTTONS: [(i32, u16, &str); 13] = [
     (ID_EXPORT, G_EXPORT, "Export"),
     (ID_IMPORT, G_IMPORT, "Import"),
     (ID_STARS, G_STAR, "Sync stars"),
+    (ID_STOP, G_STOP, "Stop"),
 ];
 
 fn json_filter() -> Vec<u16> {
@@ -2753,6 +3027,7 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     DeleteObject(pen as HGDIOBJ);
                 }
             }
+            app.draw_progress(wp as HDC);
             1
         }
         WM_LBUTTONDOWN => {
@@ -2843,6 +3118,11 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_TIMER if wp == TIMER_FILTER => {
             KillTimer(hwnd, TIMER_FILTER);
             app.render();
+            0
+        }
+        WM_TIMER if wp == TIMER_PROGRESS => {
+            app.anim.set(app.anim.get().wrapping_add(1));
+            app.redraw_progress();
             0
         }
         WM_TIMER if wp == TIMER_PENCIL => {
