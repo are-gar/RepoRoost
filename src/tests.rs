@@ -1268,10 +1268,14 @@ mod v26 {
         assert!(!can_save("3.0.0", "2.99.99"));
         assert!(can_save("v2.5", "2.5.0"));
         // this version must be able to save what it writes itself
-        assert!(can_save(DATA_MIN_VERSION, APP_VERSION));
+        assert!(can_save(DATA_MIN_VERSION, DATA_FORMAT_VERSION));
         let d = parse_data(r#"{"min_version": "9.0.0", "projects": []}"#).unwrap();
         assert_eq!(d.file_min_version, "9.0.0");
-        assert!(!can_save(&d.file_min_version, APP_VERSION));
+        assert!(!can_save(&d.file_min_version, DATA_FORMAT_VERSION));
+        // the file format number is separate from the app's version: RepoRoost 1.x still saves
+        // files written by the 2.6 builds
+        assert!(can_save("2.6.0", DATA_FORMAT_VERSION));
+        assert!(APP_VERSION.starts_with("1."));
     }
 
     #[test]

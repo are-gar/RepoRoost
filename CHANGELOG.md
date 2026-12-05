@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.0] - 2026-12-04
+
+🐔 **First release as RepoRoost.** RepoRoost starts its own version numbers at 1.0. It contains everything listed below, from GitHub Release Tracker 2.6.0 and earlier. The data file's `"min_version"` is a file format number that stays on the old numbering (`2.6.0`), so RepoRoost 1.0 opens and saves files from the 2.6 builds, and they open its files.
 
 ### Renamed to RepoRoost
 - The app is now called **RepoRoost**, with a new icon: a round, big-eyed white hen holding a tag, with the orange "new release" dot. Window title, About window, exe details, message boxes, the built exe (`RepoRoost.exe`), the User-Agent sent to servers, and exported file names (`reporoost_YYYY-MM-DD.json`) use the new name.
@@ -25,6 +27,10 @@
 - **Stop** button next to the bar. A stopped check keeps the results it already has and says how many projects were not checked (it does not count as a sync). A stopped star sync changes nothing.
 - The **taskbar button** shows the same progress.
 - Rows the check has not reached yet read **Checking...** in the Status column. Projects are checked in the order the list shows them.
+
+---
+
+*The entries below are from before the rename, numbered as GitHub Release Tracker.*
 
 ## [2.6.0] - 2026-12-04
 

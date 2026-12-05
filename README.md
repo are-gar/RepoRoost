@@ -2,10 +2,10 @@
   <img src="docs/icon.png" width="180" alt="RepoRoost icon: a round white hen holding a tag">
 </p>
 
-<h1 align="center">RepoRoost</h1>
+<h1 align="center">🐔 RepoRoost 🐔</h1>
 
 <p align="center">
-  <b>New releases from the projects you follow, in one small Windows app.</b><br>
+  <b>🐣 New releases from the projects you follow, in one small Windows app. 🐣</b><br>
   GitHub · GitLab · Codeberg · Gitea · Forgejo · self-hosted servers
 </p>
 
@@ -17,9 +17,9 @@ RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarn
 
 <sub>Screenshots use a demo list of well-known open-source projects.</sub>
 
-## What RepoRoost adds
+## 🐓 What RepoRoost adds
 
-### Tags you can actually manage
+### 🐔 Tags you can actually manage
 Give projects your own tags, shown as coloured pills (12 colours). Click a pill to show only that tag; right-click it to recolour it, take it off that project, or open **Tag settings**.
 
 <p align="center"><img src="docs/screenshots/tag-menu.png" width="700" alt="Right-clicking the Games pill: Show only Games, Color, Remove Games from this project, Tag settings"></p>
@@ -28,31 +28,31 @@ Renaming or deleting a tag in *every* project lives in its own window, so a slip
 
 <p align="center"><img src="docs/screenshots/tag-settings.png" width="460" alt="The Tag settings window: every tag with its project count, and buttons Rename for all projects and Delete from all projects"></p>
 
-### Auto-tag rules
+### 🥚 Auto-tag rules
 Write one rule per line, `Tags: words`, and every project you add or star-sync is tagged for you. Words match whole words in any case, and `recomp*` matches the start of a word. *Apply to all projects...* previews what would change first. Rules only ever add tags.
 
 <p align="center"><img src="docs/screenshots/tag-rules.png" width="560" alt="The Tag rules window with five rules, such as Emulators, Games: emulator, emulation"></p>
 
-### Progress you can see (and stop)
+### 🐤 Progress you can see (and stop)
 While a check or star sync runs, the bottom bar shows how far it has got, the project being checked and the updates found so far. The taskbar button fills up too, rows not reached yet read *Checking...*, and **Stop** ends it early without losing what was already checked.
 
 ![The bottom of the window during a check: rows not reached yet read Checking..., and the bar says Checking 12 of 22 (50%) with a progress bar and a Stop button](docs/screenshots/progress.png)
 
-### Duplicates and renamed repositories
+### 🐓 Duplicates and renamed repositories
 *Show: Possible duplicates* groups forks and re-uploads of the same project (same repository name, same description, or a release link pointing at another listed project). Merge a group into one project, which keeps every tag and the favourite star, or mark it *Not duplicates*. Repositories renamed on GitHub are followed to their new address automatically.
 
 ![The Possible duplicates view: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
 
-### Two-way GitHub stars
+### 🐥 Two-way GitHub stars
 *Sync stars* pulls in everything a GitHub account has starred. With **Two-way sync** on, adding a GitHub project stars it on your account and removing one unstars it; *Star hand-added projects...* catches up the ones you added before. Settings spells out what each mode does and which token it needs.
 
 <p align="center"><img src="docs/screenshots/settings.png" width="460" alt="The Settings window: GitHub token, Sync stars username, the GitHub stars mode with an explanation of Read only and Two-way sync, and the Tag rules and Tag settings buttons"></p>
 
-### Safer by default
+### 🪺 Safer by default
 - The optional GitHub token is **stored encrypted** for your Windows account, never as plain text, and never exported.
 - Settings written by a newer version are kept as they are, and an older version opens such a file **read-only** instead of damaging it.
 
-## Everyday use
+## 🐔 Everyday use
 
 **Adding projects**
 - Paste a GitHub URL or `owner/repo` into the top box and press Enter.
@@ -92,7 +92,7 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 
 The app only reads release information. It never downloads or installs anything.
 
-## Shortcuts
+## 🐤 Shortcuts
 
 | To... | Do this |
 |---|---|
@@ -114,7 +114,7 @@ The app only reads release information. It never downloads or installs anything.
 
 With a filter on, only the visible rows can be selected, so *Remove* and *Mark as seen* never touch hidden projects.
 
-## Your data
+## 🪺 Your data
 
 - Everything lives in `projects.json` next to the exe (or in `%APPDATA%\GitHubReleaseTracker` if that folder is read-only; the folder kept its old name so existing lists are found). Upgrading from GitHub Release Tracker: put `RepoRoost.exe` next to your `projects.json` and everything carries over, the saved token included. Portable: copy the folder and your list comes with it.
 - To reset the window position, close the app and delete the `"window"` entry under `"settings"`.
@@ -124,11 +124,11 @@ With a filter on, only the visible rows can be selected, so *Remove* and *Mark a
 - Links stored in your data are only opened if they point at the project's own host.
 
 **Mixing versions**
-- From 2.6.0, unknown fields are kept when saving, and the file records the oldest version allowed to save it. Older versions open it read-only.
-- Versions before 2.6.0 know neither rule, and versions before 2.5.0 throw away tags, topics and tag colours when they save. Don't open a tagged list with an old version.
+- RepoRoost (every version) and GitHub Release Tracker 2.6.0 keep unknown fields when saving, and the file records the oldest *file format* allowed to save it (`"min_version"`, still `2.6.0`: it stays on the old numbering, separate from RepoRoost's own version). A build that doesn't know a file's format opens it read-only.
+- GitHub Release Tracker before 2.6.0 knows neither rule, and before 2.5.0 it throws away tags, topics and tag colours when it saves. Don't open a tagged list with an old version.
 - `projects.json` still works with the original Python app (custom names need its 1.1.0 or later), but the Python app doesn't know anything this fork added and may drop it when it saves.
 
-## Building it yourself
+## 🐣 Building it yourself
 
 You need [Rust](https://rustup.rs) (the default MSVC option) and **Build Tools for Visual Studio** with *Desktop development with C++*. The first build downloads a few crates.
 
@@ -138,7 +138,7 @@ You need [Rust](https://rustup.rs) (the default MSVC option) and **Build Tools f
 
 Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `target\release\RepoRoost.exe`. See [RELEASING.md](RELEASING.md) for publishing a release.
 
-## Where things are
+## 🐥 Where things are
 
 | Path | Contents |
 |---|---|
@@ -153,6 +153,6 @@ Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `t
 | `docs/` | The icon at full size (`icon.png`, 1024 px) and the README screenshots |
 | `build.bat`, `tools/release-notes.ps1`, `.github/workflows/build.yml` | Local build, release notes, cloud build |
 
-## License
+## 🥚 License
 
 MIT, see [LICENSE](LICENSE). Original work © santosasarno-code; RepoRoost changes © are-gar.

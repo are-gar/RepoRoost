@@ -306,7 +306,15 @@ pub struct Data {
 
 /// What `min_version` says in files written by this version. Raise it only when the file format
 /// changes so that an older version (2.6.0 or later) would damage it by saving.
+///
+/// `min_version` is a *file format* number, not the app's version: it started on GitHub Release
+/// Tracker's numbering (2.6.0) and stays on it, so RepoRoost 1.0 and the 2.6 builds read the same
+/// files. Compare it with DATA_FORMAT_VERSION, never with APP_VERSION.
 pub const DATA_MIN_VERSION: &str = "2.6.0";
+
+/// The newest file format this build understands: it may save any file whose `min_version` is at
+/// most this (see `can_save`). Raise together with DATA_MIN_VERSION.
+pub const DATA_FORMAT_VERSION: &str = "2.6.0";
 
 impl Default for Data {
     fn default() -> Self {
@@ -320,9 +328,10 @@ fn version_parts(v: &str) -> (u64, u64, u64) {
     (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
 }
 
-/// May this version (`app`) save a file whose `min_version` is `file_min`? ("" = no requirement.)
-pub fn can_save(file_min: &str, app: &str) -> bool {
-    file_min.trim().is_empty() || version_parts(app) >= version_parts(file_min)
+/// May a build that understands file format `format` (DATA_FORMAT_VERSION) save a file whose
+/// `min_version` is `file_min`? ("" = no requirement.)
+pub fn can_save(file_min: &str, format: &str) -> bool {
+    file_min.trim().is_empty() || version_parts(format) >= version_parts(file_min)
 }
 
 /// Standard base64 (with padding), for the encrypted token.

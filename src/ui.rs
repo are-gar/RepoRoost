@@ -393,7 +393,7 @@ impl App {
     pub fn new(hinst: HINSTANCE) -> App {
         let data_path = data_file();
         let mut data = load_data(&data_path);
-        let read_only = !can_save(&data.file_min_version, APP_VERSION);
+        let read_only = !can_save(&data.file_min_version, DATA_FORMAT_VERSION);
         // the token: encrypted in the file (DPAPI), or in plain text from an older version
         let plain_in_file = !data.settings.token.trim().is_empty();
         let (mut token_lost, mut protected_for) = (false, String::new());
@@ -474,8 +474,8 @@ impl App {
             message_box(
                 hwnd,
                 &format!(
-                    "projects.json was saved by a newer version of {} and needs version {} or later (this is {}).\n\nTo keep everything in it safe, this version will not save any changes. Please use the newer version.",
-                    APP_NAME, need, APP_VERSION
+                    "projects.json was saved by a newer version of {} (it uses file format {}; this version {} reads up to {}).\n\nTo keep everything in it safe, this version will not save any changes. Please use the newer version.",
+                    APP_NAME, need, APP_VERSION, DATA_FORMAT_VERSION
                 ),
                 MB_OK | MB_ICONWARNING,
             );
