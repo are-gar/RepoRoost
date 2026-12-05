@@ -1,21 +1,56 @@
-# RepoRoost
+<p align="center">
+  <img src="docs/icon.png" width="180" alt="RepoRoost icon: a round white hen holding a tag">
+</p>
 
-Keep an eye on new releases from the projects you follow, without visiting each page. Paste a repository link, press *Check for updates*, and anything with a newer release lights up. It works with GitHub, GitLab, Codeberg, Gitea, Forgejo and self-hosted servers, and needs no account or token.
+<h1 align="center">RepoRoost</h1>
+
+<p align="center">
+  <b>New releases from the projects you follow, in one small Windows app.</b><br>
+  GitHub · GitLab · Codeberg · Gitea · Forgejo · self-hosted servers
+</p>
+
+Keep an eye on new releases without visiting each page. Paste a repository link, press *Check for updates*, and anything with a newer release lights up. No account or token needed, no installer, no registry entries: a single portable `.exe`.
 
 RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. RepoRoost builds on it with features for organising a large list.
 
-It is a single portable `.exe`: no installer, no registry entries.
+![RepoRoost's main window: a list of projects with coloured tag pills; five rows with a new release are highlighted green](docs/screenshots/main.png)
+
+<sub>Screenshots use a demo list of well-known open-source projects.</sub>
 
 ## What RepoRoost adds
 
-| Feature | In short |
-|---|---|
-| **Tags** | Label projects with your own tags, shown as coloured pills. Filter by tag, rename or merge a tag everywhere, pick from 12 colours. |
-| **Sync stars** | Pull in every repository a GitHub account has starred. Projects you unstar can be removed on the next sync. |
-| **Auto-tag rules** | Write simple rules like `Port, Games: recomp*, native port` and new projects get tagged for you. |
-| **Duplicates and renames** | Spot forks and re-uploads of the same project, merge them into one, and follow repositories that were renamed on GitHub. |
-| **Encrypted token** | An optional GitHub token is stored encrypted for your Windows account, never as plain text. |
-| **Safer saving** | Data written by a newer version is kept as is, and an older version opens such a file read-only instead of damaging it. |
+### Tags you can actually manage
+Give projects your own tags, shown as coloured pills (12 colours). Click a pill to show only that tag; right-click it to recolour it, take it off that project, or open **Tag settings**.
+
+<p align="center"><img src="docs/screenshots/tag-menu.png" width="700" alt="Right-clicking the Games pill: Show only Games, Color, Remove Games from this project, Tag settings"></p>
+
+Renaming or deleting a tag in *every* project lives in its own window, so a slip of the mouse can't wipe a tag out. It lists every tag with its project count.
+
+<p align="center"><img src="docs/screenshots/tag-settings.png" width="460" alt="The Tag settings window: every tag with its project count, and buttons Rename for all projects and Delete from all projects"></p>
+
+### Auto-tag rules
+Write one rule per line, `Tags: words`, and every project you add or star-sync is tagged for you. Words match whole words in any case, and `recomp*` matches the start of a word. *Apply to all projects...* previews what would change first. Rules only ever add tags.
+
+<p align="center"><img src="docs/screenshots/tag-rules.png" width="560" alt="The Tag rules window with five rules, such as Emulators, Games: emulator, emulation"></p>
+
+### Progress you can see (and stop)
+While a check or star sync runs, the bottom bar shows how far it has got, the project being checked and the updates found so far. The taskbar button fills up too, rows not reached yet read *Checking...*, and **Stop** ends it early without losing what was already checked.
+
+![The bottom of the window during a check: rows not reached yet read Checking..., and the bar says Checking 12 of 22 (50%) with a progress bar and a Stop button](docs/screenshots/progress.png)
+
+### Duplicates and renamed repositories
+*Show: Possible duplicates* groups forks and re-uploads of the same project (same repository name, same description, or a release link pointing at another listed project). Merge a group into one project, which keeps every tag and the favourite star, or mark it *Not duplicates*. Repositories renamed on GitHub are followed to their new address automatically.
+
+![The Possible duplicates view: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
+
+### Two-way GitHub stars
+*Sync stars* pulls in everything a GitHub account has starred. With **Two-way sync** on, adding a GitHub project stars it on your account and removing one unstars it; *Star hand-added projects...* catches up the ones you added before. Settings spells out what each mode does and which token it needs.
+
+<p align="center"><img src="docs/screenshots/settings.png" width="460" alt="The Settings window: GitHub token, Sync stars username, the GitHub stars mode with an explanation of Read only and Two-way sync, and the Tag rules and Tag settings buttons"></p>
+
+### Safer by default
+- The optional GitHub token is **stored encrypted** for your Windows account, never as plain text, and never exported.
+- Settings written by a newer version are kept as they are, and an older version opens such a file **read-only** instead of damaging it.
 
 ## Everyday use
 
@@ -115,6 +150,7 @@ Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `t
 | `src/ui.rs`, `src/ui/tags.rs`, `src/dialogs.rs` | The Win32 windows |
 | `src/http.rs`, `src/winutil.rs` | HTTPS through WinHTTP; Windows helpers including token encryption |
 | `app.rc`, `app.manifest`, `icon.ico`, `build.rs` | Icon, version info and manifest |
+| `docs/` | The icon at full size (`icon.png`, 1024 px) and the README screenshots |
 | `build.bat`, `tools/release-notes.ps1`, `.github/workflows/build.yml` | Local build, release notes, cloud build |
 
 ## License

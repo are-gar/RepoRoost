@@ -296,7 +296,7 @@ pub fn show_about(app: &App, parent: HWND) {
         ReleaseDC(parent, hdc);
         let cw = (80 + url_px * 96 / app.dpi.get() as i32 + 8 + 16).max(430);
         let inner = cw - 80 - 16;
-        let dlg = make_dialog(app, parent, &format!("About {}", APP_NAME), cw, 212, &st);
+        let dlg = make_dialog(app, parent, &format!("About {}", APP_NAME), cw, 232, &st);
         if dlg.is_null() {
             return;
         }
@@ -308,12 +308,12 @@ pub fn show_about(app: &App, parent: HWND) {
         child(dlg, app, "STATIC", &format!("Version {}", APP_VERSION), SS_LEFT as u32, 0, 410, 80, 42, inner, 18);
         child(
             dlg, app, "STATIC",
-            "Fork of GitHub Release Tracker by santosasarno-code, adding tags, star sync, auto-tag rules and duplicate detection. MIT License.",
-            SS_LEFT as u32, 0, ID_NOTE, 80, 66, inner, 54,
+            "New releases from the GitHub, GitLab, Codeberg and Gitea projects you follow, with tags, tag rules, star sync and duplicate detection. Based on GitHub Release Tracker by santosasarno-code. MIT License.",
+            SS_LEFT as u32, 0, ID_NOTE, 80, 66, inner, 74,
         );
-        child(dlg, app, "STATIC", REPO_URL, SS_LEFT as u32 | SS_NOTIFY as u32, 0, ID_LINK, 80, 124, inner, 18);
-        child(dlg, app, "BUTTON", "Copy version", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_COPYVER, cw - 16 - 84 - 8 - 96, 168, 96, 28);
-        child(dlg, app, "BUTTON", "Close", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_CLOSE, cw - 16 - 84, 168, 84, 28);
+        child(dlg, app, "STATIC", REPO_URL, SS_LEFT as u32 | SS_NOTIFY as u32, 0, ID_LINK, 80, 144, inner, 18);
+        child(dlg, app, "BUTTON", "Copy version", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_COPYVER, cw - 16 - 84 - 8 - 96, 188, 96, 28);
+        child(dlg, app, "BUTTON", "Close", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_CLOSE, cw - 16 - 84, 188, 84, 28);
         run_modal(parent, dlg, &st, app);
     }
 }

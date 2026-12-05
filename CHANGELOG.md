@@ -4,6 +4,8 @@
 
 ### Renamed to RepoRoost
 - The app is now called **RepoRoost**, with a new icon: a round, big-eyed white hen holding a tag, with the orange "new release" dot. Window title, About window, exe details, message boxes, the built exe (`RepoRoost.exe`), the User-Agent sent to servers, and exported file names (`reporoost_YYYY-MM-DD.json`) use the new name.
+- About window: describes what RepoRoost does (and keeps the credit to GitHub Release Tracker), with a link to github.com/are-gar/RepoRoost.
+- README: new header with the icon, a screenshot tour of the features (demo data), and the full-size icon in `docs/icon.png` (1024 px).
 - Unchanged on purpose, so nothing is lost on upgrade: `projects.json` (same format, same place next to the exe), the `%APPDATA%\GitHubReleaseTracker` fallback folder, the key the token is encrypted with, and the Windows app ID (taskbar pins keep working).
 
 ### Two-way GitHub stars
