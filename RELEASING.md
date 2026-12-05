@@ -9,10 +9,10 @@ The version lives in **one place**: `version = "X.Y.Z"` in `Cargo.toml`. The win
 3. Run `cargo build` once so `Cargo.lock` picks up the new version, and commit `Cargo.lock` too (the build uses `--locked`).
 4. Commit and push everything to GitHub.
 5. Build the exe, with **one** of:
-   - **Local:** double-click `build.bat`. Output: `dist\GitHubReleaseTracker.exe`, `.sha256`, and `release-notes-vX.Y.Z.md`.
-   - **GitHub Actions:** *Actions > Build Windows exe > Run workflow*, then download the artifact `GitHubReleaseTracker-windows` from the finished run.
+   - **Local:** double-click `build.bat`. Output: `dist\RepoRoost.exe`, `.sha256`, and `release-notes-vX.Y.Z.md`.
+   - **GitHub Actions:** *Actions > Build Windows exe > Run workflow*, then download the artifact `RepoRoost-windows` from the finished run.
 6. Run the exe once. Check that the title bar shows the new version.
-7. On GitHub: *Releases > Draft a new release*. Tag `vX.Y.Z` (create it on publish), title `vX.Y.Z`, paste the notes file, attach `GitHubReleaseTracker.exe`, publish.
+7. On GitHub: *Releases > Draft a new release*. Tag `vX.Y.Z` (create it on publish), title `vX.Y.Z`, paste the notes file, attach `RepoRoost.exe`, publish.
 
 The workflow never creates or edits a Release, so it cannot overwrite your exe.
 

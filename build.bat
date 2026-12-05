@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 echo ==============================================
-echo  GitHub Release Tracker (Rust) - build
+echo  RepoRoost - build
 echo ==============================================
 
 where cargo >nul 2>nul
@@ -51,12 +51,12 @@ if errorlevel 1 (
 echo.
 echo [3/3] Collecting the result ...
 if not exist dist mkdir dist
-copy /y "target\release\github-release-tracker.exe" "dist\GitHubReleaseTracker.exe" >nul
+copy /y "target\release\RepoRoost.exe" "dist\RepoRoost.exe" >nul
 if errorlevel 1 (
     echo [X] Could not copy the exe.
     goto :fail
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "tools\release-notes.ps1" -Version "%VER%" -Exe "dist\GitHubReleaseTracker.exe" -Out "dist\release-notes-v%VER%.md"
+powershell -NoProfile -ExecutionPolicy Bypass -File "tools\release-notes.ps1" -Version "%VER%" -Exe "dist\RepoRoost.exe" -Out "dist\release-notes-v%VER%.md"
 if errorlevel 1 (
     echo [X] Could not write the release notes / hash.
     goto :fail
@@ -65,11 +65,11 @@ if errorlevel 1 (
 echo.
 echo ==============================================
 echo  DONE
-echo   dist\GitHubReleaseTracker.exe
-echo   dist\GitHubReleaseTracker.exe.sha256
+echo   dist\RepoRoost.exe
+echo   dist\RepoRoost.exe.sha256
 echo   dist\release-notes-v%VER%.md   ^(paste into the GitHub release^)
 echo ==============================================
-for %%F in ("dist\GitHubReleaseTracker.exe") do echo  Size: %%~zF bytes
+for %%F in ("dist\RepoRoost.exe") do echo  Size: %%~zF bytes
 if not defined CI pause
 exit /b 0
 

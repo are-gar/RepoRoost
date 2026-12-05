@@ -13,11 +13,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "are-gar"
-      VALUE "FileDescription", "GitHub Release Tracker"
+      VALUE "FileDescription", "RepoRoost"
       VALUE "FileVersion", "2.6.0"
-      VALUE "InternalName", "GitHubReleaseTracker"
-      VALUE "OriginalFilename", "GitHubReleaseTracker.exe"
-      VALUE "ProductName", "GitHub Release Tracker"
+      VALUE "InternalName", "RepoRoost"
+      VALUE "OriginalFilename", "RepoRoost.exe"
+      VALUE "ProductName", "RepoRoost"
       VALUE "ProductVersion", "2.6.0"
       VALUE "LegalCopyright", "MIT License"
     END

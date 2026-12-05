@@ -31,5 +31,5 @@ name = "github_release_tracker"
 path = "src/lib.rs"
 
 [[bin]]
-name = "github-release-tracker"
+name = "RepoRoost"
 path = "src/main.rs"

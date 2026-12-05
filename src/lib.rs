@@ -1,4 +1,4 @@
-//! Core logic of GitHub Release Tracker: no Windows code in here, so it can be unit-tested anywhere.
+//! Core logic of RepoRoost: no Windows code in here, so it can be unit-tested anywhere.
 //!
 //! A port of the Python v1.1.1 logic: repo parsing, release lookup (feed first, API as fallback),
 //! update detection, safe import/export, sorting and status text. `projects.json` stays compatible
@@ -16,7 +16,7 @@ pub use rules::*;
 mod dupes;
 pub use dupes::*;
 
-pub const APP_NAME: &str = "GitHub Release Tracker";
+pub const APP_NAME: &str = "RepoRoost";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/are-gar/github-release-tracker-rs";
 pub const NO_DESCRIPTION: &str = "No description, website, or topics provided.";

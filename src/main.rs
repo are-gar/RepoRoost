@@ -1,4 +1,4 @@
-//! GitHub Release Tracker (Rust / Win32). Native window, native list view, no GUI framework.
+//! RepoRoost (Rust / Win32), a fork of GitHub Release Tracker. Native window, native list view, no GUI framework.
 
 #![windows_subsystem = "windows"]
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc, clippy::too_many_lines)]
@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use winutil::*;
 
+/// Kept from before the rename to RepoRoost, so existing taskbar pins keep working.
 pub const APP_ID: &str = "santosasarno-code.GitHubReleaseTracker";
 
 pub static APP: AtomicPtr<ui::App> = AtomicPtr::new(std::ptr::null_mut());

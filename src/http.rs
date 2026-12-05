@@ -50,7 +50,7 @@ fn net_error(code: u32) -> GitHubError {
 impl WinHttpNet {
     pub fn new() -> Self {
         unsafe {
-            let agent = w("GitHubReleaseTracker");
+            let agent = w("RepoRoost");
             let mut s = WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0);
             if s.is_null() {
                 s = WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, null(), null(), 0);
@@ -137,7 +137,7 @@ impl Drop for WinHttpNet {
 
 impl Net for WinHttpNet {
     fn api_get(&self, path: &str, token: &str) -> Result<Value, GitHubError> {
-        let mut headers = String::from("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: GitHubReleaseTracker\r\n");
+        let mut headers = String::from("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: RepoRoost\r\n");
         if !token.is_empty() {
             headers.push_str(&format!("Authorization: Bearer {}\r\n", token));
         }
@@ -162,7 +162,7 @@ impl Net for WinHttpNet {
 
     fn feed_get(&self, owner: &str, repo: &str) -> Result<String, GitHubError> {
         let path = format!("/{}/{}/releases.atom", owner, repo);
-        let r = self.get("github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, &path, "User-Agent: GitHubReleaseTracker\r\nAccept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\r\n")?;
+        let r = self.get("github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, &path, "User-Agent: RepoRoost\r\nAccept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\r\n")?;
         match r.status {
             200..=299 => Ok(String::from_utf8_lossy(&r.body).into_owned()),
             404 => Err(GitHubError::not_found()),
@@ -174,7 +174,7 @@ impl Net for WinHttpNet {
 
     fn http_json(&self, url: &str) -> Result<Value, GitHubError> {
         let (secure, host, port, path) = split_url(url).ok_or_else(|| GitHubError::Other("Not a valid web address.".into()))?;
-        let r = self.get(&host, port, secure, &path, "Accept: application/json\r\nUser-Agent: GitHubReleaseTracker\r\n")?;
+        let r = self.get(&host, port, secure, &path, "Accept: application/json\r\nUser-Agent: RepoRoost\r\n")?;
         match r.status {
             200..=299 => serde_json::from_slice(&r.body)
                 .map_err(|_| GitHubError::Other("Unexpected answer (not JSON). This does not look like a GitLab or Gitea/Forgejo server.".into())),
@@ -199,7 +199,7 @@ impl Net for WinHttpNet {
             return Err(GitHubError::Other("Not supported.".into()));
         }
         let headers = format!(
-            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: GitHubReleaseTracker\r\nContent-Length: 0\r\nAuthorization: Bearer {}\r\n",
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: RepoRoost\r\nContent-Length: 0\r\nAuthorization: Bearer {}\r\n",
             token
         );
         let r = self.request(method, "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers)?;

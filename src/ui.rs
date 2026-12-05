@@ -332,6 +332,7 @@ fn data_file() -> PathBuf {
         return exe_dir.join("projects.json");
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
+        // the folder name from before the rename to RepoRoost, so existing data is found
         let d = PathBuf::from(appdata).join("GitHubReleaseTracker");
         if std::fs::create_dir_all(&d).is_ok() {
             return d.join("projects.json");
@@ -2299,7 +2300,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             message_box(hwnd, "There are no projects to export yet.", MB_OK | MB_ICONINFORMATION);
             return;
         }
-        let path = match save_file_dialog(hwnd, &format!("github_release_tracker_{}.json", today_ymd())) {
+        let path = match save_file_dialog(hwnd, &format!("reporoost_{}.json", today_ymd())) {
             Some(p) => p,
             None => return,
         };

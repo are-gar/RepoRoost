@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Renamed to RepoRoost
+- The app is now called **RepoRoost**, with a new icon: a round, big-eyed white hen holding a tag, with the orange "new release" dot. Window title, About window, exe details, message boxes, the built exe (`RepoRoost.exe`), the User-Agent sent to servers, and exported file names (`reporoost_YYYY-MM-DD.json`) use the new name.
+- Unchanged on purpose, so nothing is lost on upgrade: `projects.json` (same format, same place next to the exe), the `%APPDATA%\GitHubReleaseTracker` fallback folder, the key the token is encrypted with, and the Windows app ID (taskbar pins keep working).
+
 ### Two-way GitHub stars
 - Settings > **GitHub stars**: *Read only* (the default; stars are only read by Sync stars) or **Two-way sync**: adding a GitHub project stars it on the token owner's account, and removing GitHub projects unstars them. The Remove question says how many will be unstarred. Starring and unstarring run in the background with the progress bar and Stop; failures are named in the status bar and the project stays removed.
 - **Star hand-added projects...** (Settings): stars the GitHub projects that were added by hand (not by Sync stars), after asking. Starred projects then count as synced stars, so unstarring one on GitHub makes the next Sync stars offer to remove it.

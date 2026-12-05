@@ -123,6 +123,7 @@ pub const EM_SETLIMIT: u32 = 197; // EM_SETLIMITTEXT
 // ---------------------------------------------------------------------------
 /// Extra secret mixed into the encryption, so other programs using DPAPI cannot decrypt the token
 /// by accident (any program running as the same user still can, on purpose; DPAPI's limit).
+// Must never change (also not for the rename to RepoRoost): saved tokens could not be decrypted.
 const TOKEN_ENTROPY: &[u8] = b"GitHubReleaseTracker/token/v1";
 
 unsafe fn dpapi(input: &[u8], encrypt: bool) -> Option<Vec<u8>> {

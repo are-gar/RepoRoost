@@ -1,12 +1,12 @@
-# GitHub Release Tracker (are-gar fork)
+# RepoRoost
 
 Keep an eye on new releases from the projects you follow, without visiting each page. Paste a repository link, press *Check for updates*, and anything with a newer release lights up. It works with GitHub, GitLab, Codeberg, Gitea, Forgejo and self-hosted servers, and needs no account or token.
 
-This is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. This fork builds on it with features for organising a large list.
+RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. RepoRoost builds on it with features for organising a large list.
 
 It is a single portable `.exe`: no installer, no registry entries.
 
-## What this fork adds
+## What RepoRoost adds
 
 | Feature | In short |
 |---|---|
@@ -81,7 +81,7 @@ With a filter on, only the visible rows can be selected, so *Remove* and *Mark a
 
 ## Your data
 
-- Everything lives in `projects.json` next to the exe (or in `%APPDATA%\GitHubReleaseTracker` if that folder is read-only). Portable: copy the folder and your list comes with it.
+- Everything lives in `projects.json` next to the exe (or in `%APPDATA%\GitHubReleaseTracker` if that folder is read-only; the folder kept its old name so existing lists are found). Upgrading from GitHub Release Tracker: put `RepoRoost.exe` next to your `projects.json` and everything carries over, the saved token included. Portable: copy the folder and your list comes with it.
 - To reset the window position, close the app and delete the `"window"` entry under `"settings"`.
 - **The GitHub token is optional.** Releases are read from GitHub's public feed without one. A token raises the rate limit and lets *Sync stars* read your own stars (private ones included) with the username left blank. It is stored encrypted with Windows DPAPI as `token_protected`, can only be decrypted by your Windows account on your PC, and is only ever sent to `github.com`. A plain-text token from an older version is encrypted on first start. A read-only, public-repositories token is enough, unless you turn on two-way GitHub stars: then add **Account permissions > Starring: Read and write** (stars are changed with `PUT` / `DELETE /user/starred/<owner>/<repo>`, the only requests the app sends that change anything).
 - Other hosts are read through their public APIs (GitLab `/api/v4/projects/<path>/releases`; Gitea, Forgejo and Codeberg `/api/v1/repos/<owner>/<repo>/releases`). Draft and "upcoming" releases are skipped. For an unknown server the app tries the Gitea / Forgejo API, then GitLab's. GitLab has no pre-release marker.
@@ -99,9 +99,9 @@ You need [Rust](https://rustup.rs) (the default MSVC option) and **Build Tools f
 
 1. Install both, then open a **new** terminal.
 2. Run `build.bat`.
-3. Find the results in `dist\`: `GitHubReleaseTracker.exe`, its `.sha256`, and `release-notes-vX.Y.Z.md`.
+3. Find the results in `dist\`: `RepoRoost.exe`, its `.sha256`, and `release-notes-vX.Y.Z.md`.
 
-Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `target\release\github-release-tracker.exe`. See [RELEASING.md](RELEASING.md) for publishing a release.
+Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `target\release\RepoRoost.exe`. See [RELEASING.md](RELEASING.md) for publishing a release.
 
 ## Where things are
 
@@ -119,4 +119,4 @@ Or by hand: `cargo test --lib` runs the tests, `cargo build --release` builds `t
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Original work © santosasarno-code; fork changes © are-gar.
+MIT, see [LICENSE](LICENSE). Original work © santosasarno-code; RepoRoost changes © are-gar.
