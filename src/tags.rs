@@ -267,6 +267,20 @@ pub fn rename_tag(projects: &mut [Project], old: &str, new: &str) -> usize {
 }
 
 /// Take a tag off every project (any case). Returns how many projects had it.
+/// Take `tag` (any case) off the projects whose key is in `keys`. Returns how many changed.
+pub fn remove_tag_from(projects: &mut [Project], keys: &[String], tag: &str) -> usize {
+    let l = tag.to_lowercase();
+    let mut n = 0;
+    for p in projects.iter_mut().filter(|p| keys.contains(&project_key(p))) {
+        let before = p.tags.len();
+        p.tags.retain(|t| t.to_lowercase() != l);
+        if p.tags.len() != before {
+            n += 1;
+        }
+    }
+    n
+}
+
 pub fn delete_tag(projects: &mut [Project], tag: &str) -> usize {
     let l = tag.to_lowercase();
     let mut n = 0;

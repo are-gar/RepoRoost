@@ -282,13 +282,12 @@ impl App {
 
     /// Ask for a new name for `old` and apply it to every project with that tag. The search box and
     /// the Show filter follow the rename, so a view filtered by the tag stays on it.
-    pub(super) fn rename_tag_everywhere(&self, old: &str) {
+    /// Rename a tag in every project (asks for the new name in a window owned by `owner`).
+    /// Returns the new name if anything changed.
+    pub fn rename_tag_everywhere(&self, old: &str, owner: HWND) -> Option<String> {
         let old_l = old.to_lowercase();
         let count = self.data.borrow().projects.iter().filter(|p| p.tags.iter().any(|t| t.to_lowercase() == old_l)).count();
-        let new = match dialogs::show_rename_tag(self, old, count) {
-            Some(n) => n,
-            None => return,
-        };
+        let new = dialogs::show_rename_tag(self, owner, old, count)?;
         let new_l = new.to_lowercase();
         let merged = new_l != old_l && all_tags(&self.data.borrow().projects).iter().any(|(t, _)| t.to_lowercase() == new_l);
         let changed = {
@@ -301,7 +300,7 @@ impl App {
         };
         if changed == 0 {
             self.set_status("Tag unchanged.");
-            return;
+            return None;
         }
         // keep a view that was filtered by the old tag on the renamed one
         let kind = self.filter_kind.borrow().clone();
@@ -317,6 +316,7 @@ impl App {
         self.render();
         let how = if merged { "merged into" } else { "renamed to" };
         self.set_status(&format!("Tag \"{}\" {} \"{}\" in {} project(s).", old, how, new, changed));
+        Some(new)
     }
 
     /// Palette slot of a tag: the colour picked for it, else its automatic one.
@@ -397,13 +397,14 @@ impl App {
         self.set_status(&format!("Tag \"{}\" is now {}.", tag, what.to_lowercase()));
     }
 
-    /// Take a tag off every project (after asking), with its colour. A filter on the tag is dropped.
-    pub(super) fn delete_tag_everywhere(&self, tag: &str) {
+    /// Take a tag off every project (after asking, in a box owned by `owner`), with its colour. A
+    /// filter on the tag is dropped. Returns whether it was deleted.
+    pub fn delete_tag_everywhere(&self, tag: &str, owner: HWND) -> bool {
         let l = tag.to_lowercase();
         let count = self.data.borrow().projects.iter().filter(|p| p.tags.iter().any(|t| t.to_lowercase() == l)).count();
         let q = format!("Delete the tag \"{}\" from {} project{}?\n\nThe projects stay in the list; only the tag is removed.", tag, count, if count == 1 { "" } else { "s" });
-        if message_box(self.hwnd.get(), &q, MB_YESNO | MB_ICONQUESTION) != IDYES {
-            return;
+        if message_box(owner, &q, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+            return false;
         }
         let n = {
             let mut d = self.data.borrow_mut();
@@ -421,18 +422,56 @@ impl App {
         self.persist();
         self.render();
         self.set_status(&format!("Tag \"{}\" deleted from {} project(s).", tag, n));
+        true
     }
 
-    /// Right-click on a tag pill in the list: show only that tag, or rename it everywhere.
-    pub(super) unsafe fn pill_menu(&self, tag: &str) {
+    /// Take `tag` off the projects with these keys only (no question: it is easy to add back).
+    pub(super) fn remove_tag(&self, keys: &[String], tag: &str) {
+        let n = remove_tag_from(&mut self.data.borrow_mut().projects, keys, tag);
+        if n == 0 {
+            return;
+        }
+        self.persist();
+        self.render();
+        let whom = if n == 1 {
+            let d = self.data.borrow();
+            d.projects.iter().find(|p| keys.contains(&project_key(p))).map(display_name).unwrap_or_default()
+        } else {
+            format!("{} projects", n)
+        };
+        self.set_status(&format!("Removed the tag \"{}\" from {}.", tag, whom));
+    }
+
+    /// Right-click on a tag pill in list row `row`: show only that tag, colour it, take it off this
+    /// project (or off every selected project, when the row is part of the selection), or open
+    /// Tag settings (renaming and deleting a tag in every project live there, out of easy reach).
+    pub(super) unsafe fn pill_menu(&self, tag: &str, row: usize) {
+        let row_key = {
+            let (data, view) = (self.data.borrow(), self.view.borrow());
+            view.get(row).and_then(|&i| data.projects.get(i)).map(project_key)
+        };
+        let row_key = match row_key {
+            Some(k) => k,
+            None => return,
+        };
+        let selected = self.selected_keys();
+        let l = tag.to_lowercase();
+        let targets: Vec<String> = if selected.len() > 1 && selected.contains(&row_key) {
+            let d = self.data.borrow();
+            d.projects.iter().filter(|p| selected.contains(&project_key(p)) && p.tags.iter().any(|t| t.to_lowercase() == l)).map(project_key).collect()
+        } else {
+            vec![row_key]
+        };
         let menu = CreatePopupMenu();
         let shown = tag.replace('&', "&&");
         AppendMenuW(menu, MF_STRING, M_PILL_SHOW as usize, w(&format!("Show only \"{}\"", shown)).as_ptr());
-        AppendMenuW(menu, MF_STRING, M_PILL_RENAME as usize, w(&format!("Rename tag \"{}\"...", shown)).as_ptr());
         let (cm, swatches) = self.color_menu(tag, M_PILL_COLOR);
         AppendMenuW(menu, MF_POPUP, cm as usize, w("Color").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, M_PILL_DELETE as usize, w(&format!("Delete tag \"{}\" from all projects...", shown)).as_ptr());
+        let remove = if targets.len() > 1 { format!("Remove \"{}\" from {} selected projects", shown, targets.len()) } else { format!("Remove \"{}\" from this project", shown) };
+        AppendMenuW(menu, MF_STRING, M_PILL_DELETE as usize, w(&remove).as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, M_PILL_RENAME as usize, w("Tag settings...").as_ptr());
         let mut pt: POINT = std::mem::zeroed();
         GetCursorPos(&mut pt);
         let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, self.hwnd.get(), null()) as u32;
@@ -442,8 +481,8 @@ impl App {
         }
         match cmd {
             M_PILL_SHOW => self.filter_by_tag(tag),
-            M_PILL_RENAME => self.rename_tag_everywhere(tag),
-            M_PILL_DELETE => self.delete_tag_everywhere(tag),
+            M_PILL_RENAME => crate::dialogs::show_tag_settings(self, self.hwnd.get(), Some(tag)),
+            M_PILL_DELETE => self.remove_tag(&targets, tag),
             c if (M_PILL_COLOR..=M_PILL_COLOR + COLOR_AUTO).contains(&c) => self.color_command(tag, c - M_PILL_COLOR),
             _ => {}
         }

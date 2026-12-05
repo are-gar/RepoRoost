@@ -69,6 +69,7 @@ const M_FAV: u32 = 210;
 const M_TAGS: u32 = 211;
 const M_MERGE: u32 = 212;
 const M_NOTDUP: u32 = 213;
+const M_TAGSET: u32 = 214;
 const M_COPY: u32 = 208;
 // Show menu: "No tags", then one item per tag in use (M_TAGF + index)
 const M_UNTAGGED: u32 = 999;
@@ -78,10 +79,8 @@ const M_CHIPMORE: u32 = 3000;
 // right-click on a pill
 const M_PILL_SHOW: u32 = 3900;
 const M_PILL_RENAME: u32 = 3901;
-// row menu > Rename tag: M_RENTAG + index into all_tags()
-const M_RENTAG: u32 = 40000;
 const M_PILL_DELETE: u32 = 3902;
-// row menu > Delete tag: M_DELTAG + index into all_tags()
+// row menu > Remove tag: M_DELTAG + index into the tags of the selected projects
 const M_DELTAG: u32 = 80000;
 // colour menus: base + palette slot, base + COLOR_AUTO for "Automatic"
 pub const COLOR_AUTO: u32 = 15;
@@ -2231,18 +2230,21 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_FAV, if sel.iter().all(|s| s.2) { "Remove from favorites" } else { "Add to favorites" }, 0);
             add(M_TAGS, "Edit tags...\tCtrl+T", 0);
-            // Rename tag > every tag in use (renaming applies to all projects, not just the selection)
+            // Remove tag > the tags of the selected projects (taken off those projects only; renaming
+            // or deleting a tag in every project is in Tag settings)
             let all = all_tags(&self.data.borrow().projects);
-            let sub = CreatePopupMenu();
-            for (i, (t, n)) in all.iter().enumerate() {
-                AppendMenuW(sub, MF_STRING, M_RENTAG as usize + i, w(&format!("{}\t{}", t.replace('&', "&&"), n)).as_ptr());
-            }
-            AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, sub as usize, w("Rename tag").as_ptr());
+            let keys = self.selected_keys();
+            let mine: Vec<(String, usize)> = {
+                let d = self.data.borrow();
+                let sel: Vec<Project> = d.projects.iter().filter(|p| keys.contains(&project_key(p))).cloned().collect();
+                all_tags(&sel)
+            };
             let dsub = CreatePopupMenu();
-            for (i, (t, n)) in all.iter().enumerate() {
-                AppendMenuW(dsub, MF_STRING, M_DELTAG as usize + i, w(&format!("{}\t{}", t.replace('&', "&&"), n)).as_ptr());
+            for (i, (t, n)) in mine.iter().enumerate() {
+                let label = if keys.len() > 1 { format!("{}\t{}", t.replace('&', "&&"), n) } else { t.replace('&', "&&") };
+                AppendMenuW(dsub, MF_STRING, M_DELTAG as usize + i, w(&label).as_ptr());
             }
-            AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, dsub as usize, w("Delete tag").as_ptr());
+            AppendMenuW(menu, MF_POPUP | if mine.is_empty() { MF_GRAYED } else { 0 }, dsub as usize, w("Remove tag").as_ptr());
             // Tag color > every tag in use > the colours
             let mut swatches = Vec::new();
             let csub = CreatePopupMenu();
@@ -2252,6 +2254,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 AppendMenuW(csub, MF_POPUP, cm as usize, w(&t.replace('&', "&&")).as_ptr());
             }
             AppendMenuW(menu, MF_POPUP | if all.is_empty() { MF_GRAYED } else { 0 }, csub as usize, w("Tag color").as_ptr());
+            add(M_TAGSET, "Tag settings...", 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_RENAME, "Rename...\tF2", if sel.len() == 1 { 0 } else { MF_GRAYED });
             add(M_RESET, "Reset name", if sel.iter().any(|s| s.1) { 0 } else { MF_GRAYED });
@@ -2269,10 +2272,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             if cmd >= M_TAGCOLOR && (((cmd - M_TAGCOLOR) / 16) as usize) < all.len() {
                 let tag = all[((cmd - M_TAGCOLOR) / 16) as usize].0.clone();
                 self.color_command(&tag, (cmd - M_TAGCOLOR) % 16);
-            } else if cmd >= M_DELTAG && ((cmd - M_DELTAG) as usize) < all.len() {
-                self.delete_tag_everywhere(&all[(cmd - M_DELTAG) as usize].0);
-            } else if cmd >= M_RENTAG && ((cmd - M_RENTAG) as usize) < all.len() {
-                self.rename_tag_everywhere(&all[(cmd - M_RENTAG) as usize].0);
+            } else if cmd >= M_DELTAG && ((cmd - M_DELTAG) as usize) < mine.len() {
+                self.remove_tag(&keys, &mine[(cmd - M_DELTAG) as usize].0);
             } else {
                 self.run_menu_command(cmd);
             }
@@ -2293,6 +2294,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
             M_REMOVE => self.remove_selected(),
             M_MERGE => self.merge_selected(),
             M_NOTDUP => self.not_duplicates(),
+            M_TAGSET => dialogs::show_tag_settings(self, self.hwnd.get(), None),
             n if n > M_KIND && (n - M_KIND) as usize <= STATUS_FILTERS.len() => self.set_kind(STATUS_FILTERS[(n - M_KIND - 1) as usize].0),
             M_COPY => {
                 copy_to_clipboard(self.hwnd.get(), &self.status_text.borrow());
@@ -2753,7 +2755,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 // on a tag pill: that tag's own menu instead of the row menu
                 if let Some((row, Ok(i))) = self.chip_hit(n.ptAction.x, n.ptAction.y) {
                     if let Some(tag) = self.row_tags(row).get(i).cloned() {
-                        self.pill_menu(&tag);
+                        self.pill_menu(&tag, row);
                         return 0;
                     }
                 }

@@ -1438,3 +1438,24 @@ mod progress {
         assert_eq!(net.calls.borrow().len() - calls_before, 1);
     }
 }
+
+mod remove_tag {
+    use super::*;
+
+    #[test]
+    fn removes_only_from_the_given_projects() {
+        let mut a = proj("o", "a");
+        a.tags = vec!["Games".into(), "Port".into()];
+        let mut b = proj("o", "b");
+        b.tags = vec!["games".into()];
+        let mut c = proj("o", "c");
+        c.tags = vec!["Games".into()];
+        let mut list = vec![a, b, c];
+        // any case; only the keys given; projects without the tag do not count
+        assert_eq!(remove_tag_from(&mut list, &["o/a".into(), "o/b".into()], "GAMES"), 2);
+        assert_eq!(list[0].tags, vec!["Port".to_string()]);
+        assert!(list[1].tags.is_empty());
+        assert_eq!(list[2].tags, vec!["Games".to_string()]); // not selected: untouched
+        assert_eq!(remove_tag_from(&mut list, &["o/a".into()], "Games"), 0);
+    }
+}

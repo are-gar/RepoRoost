@@ -1,4 +1,4 @@
-//! Settings, About and Edit tags windows (small modal windows, themed like the main window).
+//! Settings, About, Edit tags and Tag settings windows (small modal windows, themed like the main window).
 
 use crate::ui::{make_font, tag_chip_colors, update_colors, App, COLOR_AUTO};
 use crate::winutil::*;
@@ -32,6 +32,10 @@ const ID_TOPICS: i32 = 310;
 const ID_RULESBTN: i32 = 311;
 const ID_RULES: i32 = 601;
 const ID_RULESAPPLY: i32 = 602;
+const ID_TAGSETBTN: i32 = 312;
+const ID_TSLIST: i32 = 701;
+const ID_TSRENAME: i32 = 702;
+const ID_TSDELETE: i32 = 703;
 
 struct Dlg {
     app: *const App,
@@ -159,7 +163,7 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg::new(app);
-        let dlg = make_dialog(app, parent, "Settings", 440, 348, &st);
+        let dlg = make_dialog(app, parent, "Settings", 440, 388, &st);
         if dlg.is_null() {
             return;
         }
@@ -189,10 +193,12 @@ pub fn show_settings(app: &App) {
         st.upd.set(update_color_index(&app.data.borrow().settings.update_color));
         child(dlg, app, "STATIC", "Highlight for projects with an update:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 258, 240, 28);
         child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", UPDATE_COLOR_NAMES[st.upd.get()]), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_UPDCOLOR, 426 - 140, 258, 140, 28);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 304, 84, 28);
-        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 14 + 84 + 8, 304, 100, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 304, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 304, 84, 28);
+        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 298, 60, 28);
+        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 120 - 8 - 120, 298, 120, 28);
+        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 120, 298, 120, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 344, 84, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 344, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 344, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -292,9 +298,8 @@ pub fn show_about(app: &App, parent: HWND) {
 
 /// The Rename tag window: a box holding the tag's name. Returns the new name on Save (cleaned and
 /// not empty), None on Cancel. `count` is how many projects carry the tag.
-pub fn show_rename_tag(app: &App, old: &str, count: usize) -> Option<String> {
+pub fn show_rename_tag(app: &App, parent: HWND, old: &str, count: usize) -> Option<String> {
     unsafe {
-        let parent = app.hwnd.get();
         let st = Dlg::new(app);
         let dlg = make_dialog(app, parent, "Rename tag", 440, 168, &st);
         if dlg.is_null() {
@@ -318,6 +323,65 @@ pub fn show_rename_tag(app: &App, old: &str, count: usize) -> Option<String> {
         run_modal(parent, dlg, &st, app);
         if st.save.get() { st.tags.borrow().first().cloned() } else { None }
     }
+}
+
+/// The Tag settings window: every tag in use with its project count; rename it or delete it in
+/// every project. Kept out of the right-click menus so a tag is not removed everywhere by a
+/// slip of the mouse. `select` is the tag to start on (the pill that was right-clicked).
+pub fn show_tag_settings(app: &App, parent: HWND, select: Option<&str>) {
+    unsafe {
+        let st = Dlg::new(app);
+        let dlg = make_dialog(app, parent, "Tag settings", 440, 420, &st);
+        if dlg.is_null() {
+            return;
+        }
+        child(
+            dlg, app, "STATIC",
+            "Rename or delete a tag in every project that has it. Changes are saved right away. (To take a tag off one project, right-click its pill or use Edit tags.)",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 12, 412, 40,
+        );
+        let list = child(dlg, app, "LISTBOX", "", WS_TABSTOP | WS_VSCROLL | WS_BORDER | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32 | LBS_USETABSTOPS as u32, 0, ID_TSLIST, 14, 60, 412, 260);
+        SetWindowTheme(list, w(if app.dark.get() { "DarkMode_Explorer" } else { "Explorer" }).as_ptr(), null());
+        child(dlg, app, "BUTTON", "Rename for all projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TSRENAME, 14, 332, 200, 28);
+        child(dlg, app, "BUTTON", "Delete from all projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TSDELETE, 14 + 200 + 12, 332, 200, 28);
+        child(dlg, app, "BUTTON", "Close", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_CLOSE, 426 - 84, 378, 84, 28);
+        fill_tag_settings(dlg, &st, app, select);
+        SetFocus(list);
+        run_modal(parent, dlg, &st, app);
+    }
+}
+
+/// (Re)fill the Tag settings list, selecting `select` if it is still there (else the first tag),
+/// and enable the buttons only when a tag is selected.
+unsafe fn fill_tag_settings(dlg: HWND, st: &Dlg, app: &App, select: Option<&str>) {
+    let list = GetDlgItem(dlg, ID_TSLIST);
+    let all = all_tags(&app.data.borrow().projects);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    // one tab stop (in dialog units) at the right, for the project count
+    let stops: [i32; 1] = [186];
+    SendMessageW(list, LB_SETTABSTOPS, 1, stops.as_ptr() as isize);
+    for (t, n) in &all {
+        let line = format!("{}\t{} project{}", t, n, if *n == 1 { "" } else { "s" });
+        SendMessageW(list, LB_ADDSTRING, 0, w(&line).as_ptr() as isize);
+    }
+    let pick = select.and_then(|s| all.iter().position(|(t, _)| t.eq_ignore_ascii_case(s))).unwrap_or(0);
+    *st.tags.borrow_mut() = all.into_iter().map(|(t, _)| t).collect();
+    let has = !st.tags.borrow().is_empty();
+    if has {
+        SendMessageW(list, LB_SETCURSEL, pick, 0);
+        SendMessageW(list, LB_SETTOPINDEX, pick.saturating_sub(3), 0);
+    }
+    EnableWindow(GetDlgItem(dlg, ID_TSRENAME), has as i32);
+    EnableWindow(GetDlgItem(dlg, ID_TSDELETE), has as i32);
+}
+
+/// The tag selected in the Tag settings list.
+unsafe fn tag_settings_pick(dlg: HWND, st: &Dlg) -> Option<String> {
+    let i = SendMessageW(GetDlgItem(dlg, ID_TSLIST), LB_GETCURSEL, 0, 0);
+    if i < 0 {
+        return None;
+    }
+    st.tags.borrow().get(i as usize).cloned()
 }
 
 /// The tag window. Type a tag (or several, with commas) and press Enter or the Enter button: it
@@ -673,7 +737,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             st.brush.get() as LRESULT
         }
-        WM_CTLCOLOREDIT => {
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             SetTextColor(wp as HDC, p.fg);
             SetBkColor(wp as HDC, p.field);
             if st.field.get().is_null() {
@@ -781,6 +845,32 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     st.done.set(true);
                 }
                 ID_RULESBTN => show_rules(app, hwnd),
+                ID_TAGSETBTN => show_tag_settings(app, hwnd, None),
+                ID_TSLIST if hiword(wp) == LBN_DBLCLK as u32 => {
+                    if let Some(tag) = tag_settings_pick(hwnd, st) {
+                        let new = app.rename_tag_everywhere(&tag, hwnd);
+                        fill_tag_settings(hwnd, st, app, Some(new.as_deref().unwrap_or(&tag)));
+                    }
+                }
+                ID_TSRENAME => {
+                    if let Some(tag) = tag_settings_pick(hwnd, st) {
+                        let new = app.rename_tag_everywhere(&tag, hwnd);
+                        fill_tag_settings(hwnd, st, app, Some(new.as_deref().unwrap_or(&tag)));
+                        SetFocus(GetDlgItem(hwnd, ID_TSLIST));
+                    }
+                }
+                ID_TSDELETE => {
+                    if let Some(tag) = tag_settings_pick(hwnd, st) {
+                        // the next tag down (or the last one) stays selected after a delete
+                        let i = SendMessageW(GetDlgItem(hwnd, ID_TSLIST), LB_GETCURSEL, 0, 0).max(0) as usize;
+                        if app.delete_tag_everywhere(&tag, hwnd) {
+                            let tags = st.tags.borrow().clone();
+                            let next = tags.get(i + 1).or_else(|| tags.get(i.saturating_sub(1))).cloned();
+                            fill_tag_settings(hwnd, st, app, next.as_deref());
+                        }
+                        SetFocus(GetDlgItem(hwnd, ID_TSLIST));
+                    }
+                }
                 ID_SAVE | 1 if !GetDlgItem(hwnd, ID_TOKEN).is_null() => {
                     let token = text_of(GetDlgItem(hwnd, ID_TOKEN)).trim().to_string();
                     let launch = SendMessageW(GetDlgItem(hwnd, ID_LAUNCH), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;

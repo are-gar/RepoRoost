@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Safer tag menus
+- Right-clicking a tag pill no longer offers *Delete tag from all projects* or *Rename tag*. It offers **Remove "tag" from this project** instead (from every selected project when the row is part of a selection), which acts at once.
+- The row menu's *Delete tag* (which deleted the tag everywhere) and *Rename tag* are replaced by **Remove tag** > the tags of the selected projects, taken off those projects only.
+- New **Tag settings** window (Settings > *Tag settings...*, or *Tag settings...* in the pill and row menus): every tag in use with its project count, **Rename for all projects...** and **Delete from all projects...** (asks first; *No* is the default). Double-click a tag to rename it.
+- Settings: the *Tag rules...* and *Tag settings...* buttons share a "Tags" row.
+
 ### Progress
 - While *Check for updates* or *Sync stars* runs, the bottom bar shows a **progress bar** and live status: `Checking 124 of 515 (23%) · owner/repo · 3 updates, 1 error so far`, or the pages of stars read so far (a moving bar, as the number of stars is not known in advance).
 - **Stop** button next to the bar. A stopped check keeps the results it already has and says how many projects were not checked (it does not count as a sync). A stopped star sync changes nothing.

@@ -42,7 +42,8 @@ It is a single portable `.exe`: no installer, no registry entries.
 - **Rename** a project with **F2**, the pencil on hover, a double-click on its name, or right-click > *Rename*. *Reset name* restores the original.
 - **Favorites**: right-click > *Add to favorites*. Favorites get a ★ and their own filter.
 - **Tags**: **Ctrl+T**, a double-click on the Tags cell, or right-click > *Edit tags...*. Type a tag and press Enter to add it; click ✕ on a pill to remove it. With several rows selected, you edit the tags they share. A project's topics are offered as one-click suggestions, and Settings can tag new projects with their topics automatically.
-- **Tag pills**: click one to filter by it. Right-click one to rename it everywhere ("Gaming" -> "Games"; renaming onto an existing tag merges them), recolour it, or delete it from every project.
+- **Tag pills**: click one to filter by it. Right-click one to recolour it or remove it from that project (or from every selected project, when the row is part of a selection). Right-click a row > *Remove tag* does the same for the selected projects.
+- **Tag settings** (Settings > *Tag settings...*, or right-click a pill or row > *Tag settings...*): every tag with its project count. *Rename for all projects...* renames a tag everywhere ("Gaming" -> "Games"; renaming onto an existing tag merges them). *Delete from all projects...* removes it from every project after asking. They live here, away from the right-click menus, so a tag isn't wiped out by a slip of the mouse.
 - **Auto-tag rules**: Settings > *Tag rules...*, one rule per line in the form `Tags: words`. Words match whole words in any case; punctuation counts as a space ("dual screen" finds "dual-screen"); a trailing `*` matches the start of a word; run-together repository names are split ("DQ9Recompiled" reads as "DQ 9 Recompiled"). Rules run on every project you add or star-sync. *Apply to all projects...* previews the changes before tagging the whole list. Rules never remove tags.
 - **Duplicates**: *Show:* > *Possible duplicates* groups projects with the same repository name under different owners, the same description, or a release link pointing at another listed project. Select a group and right-click > *Merge duplicates...* to keep one; it inherits every tag, the favorite star and any custom name. *Not duplicates* hides a group for good.
 - **Renamed repositories**: when GitHub redirects a renamed or moved repository, the next check moves the project to its new address (unless that address is already in the list, in which case the two show up as duplicates).
@@ -71,7 +72,7 @@ The app only reads release information. It never downloads or installs anything.
 | Open the release page | Double-click any column except Project and Tags |
 | Remove the selection | **Delete** (asks first) |
 | Row menu | Right-click a row (it gets selected if it wasn't) |
-| Tag menu (rename, colour, delete) | Right-click a pill, in the list or in *Edit tags* |
+| Tag menu (colour, remove from this project, Tag settings) | Right-click a pill in the list |
 | Copy the status bar text | Right-click it > Copy |
 | Cut / copy / paste in a text box | Right-click it |
 
