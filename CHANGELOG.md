@@ -82,7 +82,7 @@ Fork release: everything since upstream 2.4.0.
 - The **Repository** column now shows `owner/repo` only; the host moved to Source. It sorts by what it shows. The **Project** column is unchanged.
 - **Ctrl+A** in the list selects every listed project (a filter limits it). Before, it did nothing.
 - Fix: the repository link in the About window was cut off. The window now widens to fit the address, at any display scale.
-- New "Keyboard and mouse" section in the README (English and Bahasa Indonesia).
+- New "Keyboard and mouse" section in the README.
 - Your `projects.json` is unchanged; nothing new is saved.
 
 ## [2.2.0] - 2026-11-22

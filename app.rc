@@ -12,7 +12,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "santosasarno-code"
+      VALUE "CompanyName", "are-gar"
       VALUE "FileDescription", "GitHub Release Tracker"
       VALUE "FileVersion", "2.6.0"
       VALUE "InternalName", "GitHubReleaseTracker"

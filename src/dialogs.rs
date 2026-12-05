@@ -280,7 +280,7 @@ pub fn show_about(app: &App, parent: HWND) {
         child(dlg, app, "STATIC", &format!("Version {}", APP_VERSION), SS_LEFT as u32, 0, 410, 80, 42, inner, 18);
         child(
             dlg, app, "STATIC",
-            "Tracks the latest release of the projects you follow on GitHub, GitLab, Codeberg and other Git servers. No account, login or token needed. MIT License.",
+            "Fork of GitHub Release Tracker by santosasarno-code, adding tags, star sync, auto-tag rules and duplicate detection. MIT License.",
             SS_LEFT as u32, 0, ID_NOTE, 80, 66, inner, 54,
         );
         child(dlg, app, "STATIC", REPO_URL, SS_LEFT as u32 | SS_NOTIFY as u32, 0, ID_LINK, 80, 124, inner, 18);
