@@ -23,7 +23,7 @@ It is a single portable `.exe`: no installer, no registry entries.
 - Paste a GitHub URL or `owner/repo` into the top box and press Enter.
 - Links from GitLab (including your own server, groups and subgroups), Codeberg, Gitea and Forgejo work the same way. Only public repositories with official releases can be added; a project with only tags is turned away.
 - *Sync stars* (set the account in Settings) adds a whole starred list at once.
-- **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star my projects...* stars the GitHub projects you added by hand before, after asking. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
+- **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star hand-added projects...* stars the GitHub projects you added by hand before, after asking. A note under the setting says what each mode does and which token it needs. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
 
 **Checking for updates**
 - *Check for updates* looks at every project. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).

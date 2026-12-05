@@ -168,7 +168,7 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg::new(app);
-        let dlg = make_dialog(app, parent, "Settings", 440, 428, &st);
+        let dlg = make_dialog(app, parent, "Settings", 440, 564, &st);
         if dlg.is_null() {
             return;
         }
@@ -201,15 +201,26 @@ pub fn show_settings(app: &App) {
         // GitHub stars: read only, or two-way (adding stars, removing unstars); and a one-time
         // "star the ones added by hand"
         st.stars.set(app.data.borrow().settings.stars_two_way);
-        child(dlg, app, "STATIC", "GitHub stars:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 298, 100, 28);
-        child(dlg, app, "BUTTON", "Star my projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_STARFILL, 426 - 140 - 8 - 140, 298, 140, 28);
+        child(dlg, app, "STATIC", "GitHub stars:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 298, 90, 28);
+        child(dlg, app, "BUTTON", "Star hand-added projects...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_STARFILL, 426 - 140 - 8 - 170, 298, 170, 28);
         child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", STARS_MODES[st.stars.get() as usize]), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_STARSMODE, 426 - 140, 298, 140, 28);
-        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 338, 60, 28);
-        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 140 - 8 - 140, 338, 140, 28);
-        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 140, 338, 140, 28);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 384, 84, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 384, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 384, 84, 28);
+        // what each mode does and the token it needs (grey, like the token note)
+        child(
+            dlg, app, "STATIC",
+            "Read only: Sync stars reads your stars; adding or removing projects here never changes them. Token: optional (public repositories, read-only; add Account permissions > Starring: Read-only to sync your own stars with the username left blank).",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 332, 412, 74,
+        );
+        child(
+            dlg, app, "STATIC",
+            "Two-way sync: adding a GitHub project stars it, removing one unstars it, and \"Star hand-added projects...\" stars the ones you added before. Token: required, with Account permissions > Starring: Read and write.",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 410, 412, 58,
+        );
+        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 474, 60, 28);
+        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 140 - 8 - 140, 474, 140, 28);
+        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 140, 474, 140, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 520, 84, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 520, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 520, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {

@@ -4,8 +4,8 @@
 
 ### Two-way GitHub stars
 - Settings > **GitHub stars**: *Read only* (the default; stars are only read by Sync stars) or **Two-way sync**: adding a GitHub project stars it on the token owner's account, and removing GitHub projects unstars them. The Remove question says how many will be unstarred. Starring and unstarring run in the background with the progress bar and Stop; failures are named in the status bar and the project stays removed.
-- **Star my projects...** (Settings): stars the GitHub projects that were added by hand (not by Sync stars), after asking. Starred projects then count as synced stars, so unstarring one on GitHub makes the next Sync stars offer to remove it.
-- Needs a token with *Starring: Read and write*; Save says so if two-way is picked without a token. Projects on other hosts are skipped; *Merge duplicates* never unstars.
+- **Star hand-added projects...** (Settings): stars the GitHub projects that were added by hand (not by Sync stars), after asking. Starred projects then count as synced stars, so unstarring one on GitHub makes the next Sync stars offer to remove it.
+- Needs a token with *Starring: Read and write*; Save says so if two-way is picked without a token. A note under the setting explains both modes and the token each needs (Read only: optional, read-only; Starring: Read-only to sync your own stars with a blank username). Projects on other hosts are skipped; *Merge duplicates* never unstars.
 - New setting `"stars_two_way"`. The app's first write requests: `PUT` / `DELETE https://api.github.com/user/starred/<owner>/<repo>`, sent only in these cases.
 
 ### Safer tag menus
