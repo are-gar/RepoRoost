@@ -2423,18 +2423,32 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             0
         }
         WM_ERASEBKGND => {
+            // Everything this window paints itself (sidebar, header, cards, panel, boxes, progress)
+            // is drawn into an off-screen bitmap first and copied in one go: painted straight onto
+            // the screen, each hover repaint of the sidebar would flash the light background first.
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
-            FillRect(wp as HDC, &rc, app.brushes.get().bg);
-            app.draw_side(wp as HDC);
-            app.draw_header(wp as HDC);
+            let screen = wp as HDC;
+            let mut clip: RECT = std::mem::zeroed();
+            if GetClipBox(screen, &mut clip) == 0 || clip.right <= clip.left || clip.bottom <= clip.top {
+                clip = rc;
+            }
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, (clip.right - clip.left).max(1), (clip.bottom - clip.top).max(1));
+            let old_bmp = SelectObject(mem, bmp as HGDIOBJ);
+            // draw in window coordinates; only the clip box lands in the bitmap
+            SetViewportOrgEx(mem, -clip.left, -clip.top, null_mut());
+            let hdc = mem;
+            FillRect(hdc, &rc, app.brushes.get().bg);
+            app.draw_side(hdc);
+            app.draw_header(hdc);
             // the card around the list
             let card = app.list_card.get();
             if card.right > card.left {
                 let p = app.pal();
-                app.fill_round(wp as HDC, card, app.s(12), p.field, Some(p.line));
+                app.fill_round(hdc, card, app.s(12), p.field, Some(p.line));
             }
-            app.draw_panel(wp as HDC);
+            app.draw_panel(hdc);
             let c = app.ctl.get();
             for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
                 if fr.right > fr.left {
@@ -2442,16 +2456,21 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     let focused = GetFocus() == edit;
                     let fill = CreateSolidBrush(p.field);
                     let pen = CreatePen(PS_SOLID, 1, if focused { p.sel_line } else { p.border });
-                    let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
+                    let (ob, op) = (SelectObject(hdc, fill as HGDIOBJ), SelectObject(hdc, pen as HGDIOBJ));
                     let e = app.s(8);
-                    RoundRect(wp as HDC, fr.left, fr.top, fr.right, fr.bottom, e, e);
-                    SelectObject(wp as HDC, ob);
-                    SelectObject(wp as HDC, op);
+                    RoundRect(hdc, fr.left, fr.top, fr.right, fr.bottom, e, e);
+                    SelectObject(hdc, ob);
+                    SelectObject(hdc, op);
                     DeleteObject(fill as HGDIOBJ);
                     DeleteObject(pen as HGDIOBJ);
                 }
             }
-            app.draw_progress(wp as HDC);
+            app.draw_progress(hdc);
+            SetViewportOrgEx(mem, 0, 0, null_mut());
+            BitBlt(screen, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            DeleteObject(bmp as HGDIOBJ);
+            DeleteDC(mem);
             1
         }
         WM_LBUTTONDOWN => {

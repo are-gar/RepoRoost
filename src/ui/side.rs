@@ -197,11 +197,16 @@ impl App {
     /// The mouse moved over the window: hover highlight in the sidebar.
     pub(super) fn side_mouse(&self, x: i32, y: i32) {
         let hit = self.side_at(x, y).map_or(-1, |(i, _)| i as isize);
-        if hit != self.side_hover.get() {
+        let old = self.side_hover.get();
+        if hit != old {
             self.side_hover.set(hit);
             unsafe {
-                let r = self.side_rect.get();
-                RedrawWindow(self.hwnd.get(), &r, null_mut(), RDW_INVALIDATE | RDW_ERASE);
+                // repaint just the row the mouse left and the one it entered
+                for i in [old, hit] {
+                    if let Some((_, r)) = (i >= 0).then(|| self.side_items.borrow().get(i as usize).cloned()).flatten() {
+                        RedrawWindow(self.hwnd.get(), &r, null_mut(), RDW_INVALIDATE | RDW_ERASE);
+                    }
+                }
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd.get(), dwHoverTime: 0 };
                 TrackMouseEvent(&mut t);
             }
