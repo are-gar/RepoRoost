@@ -2020,8 +2020,13 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.set_status(&format!("{} {} project(s) not checked.", m, skipped));
                     return;
                 }
+                // updates among the projects this check covered (one tab may be only part of the list)
+                let checked_updates = || {
+                    let d = self.data.borrow();
+                    results.iter().filter(|(k, _, _)| d.projects.iter().any(|p| project_key(p) == *k && has_update(p))).count()
+                };
                 if stopped {
-                    let updates = self.data.borrow().projects.iter().filter(|p| has_update(p)).count();
+                    let updates = checked_updates();
                     let mut msg = format!("Stopped after {} of {} project(s); the rest were not checked. {} update(s) available", results.len(), results.len() + skipped, updates);
                     if errors > 0 {
                         msg.push_str(&format!(", {} error(s)", errors));
@@ -2029,7 +2034,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.set_status(&(msg + "."));
                     return;
                 }
-                let updates = self.data.borrow().projects.iter().filter(|p| has_update(p)).count();
+                let updates = checked_updates();
                 let mut msg = format!("Checked {} project(s): {} update(s) available", results.len(), updates);
                 if errors > 0 {
                     msg.push_str(&format!(", {} error(s)", errors));
@@ -2042,7 +2047,8 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     let more = if moved.len() > 3 { format!(" and {} more", moved.len() - 3) } else { String::new() };
                     msg.push_str(&format!(". Renamed on GitHub, updated: {}{}", list.join(", "), more));
                 }
-                let dups = {
+                // the whole list was checked: point out possible duplicates (a tab may not show them)
+                let dups = if !full { 0 } else {
                     let d = self.data.borrow();
                     find_duplicates(&d.projects, &d.settings.dup_ignored).len()
                 };

@@ -16,7 +16,7 @@ Keep an eye on new releases without visiting each page. Paste a repository link,
 
 RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. RepoRoost builds on it with features for organising a large list.
 
-![RepoRoost's main window in light mode: tabs All, Games, Self-hosted and Tools above a list of projects with coloured tag pills; seven rows with a new release are highlighted green](docs/screenshots/main.png)
+![RepoRoost's main window in light mode: the Main tab, then Games and Self-hosted, above a list of projects with coloured tag pills; three rows with a new release are highlighted green](docs/screenshots/main.png)
 
 <sub>Screenshots use a demo list of well-known open-source projects.</sub>
 
@@ -33,9 +33,9 @@ The same list on your phone, using the same core as the Windows app.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: the tab row (All, Games, Self-hosted, Tools) above projects with update highlights and tag pills"></td>
-    <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging pcsx2: a small name pill follows the finger and a blue line shows where it will land"></td>
-    <td><img src="docs/screenshots/android-menu.png" width="200" alt="A project's menu: open the release page or repository, mark as seen, check now, move to tab, edit tags, rename, favorite, remove"></td>
+    <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: the tab row (Main, Games, Self-hosted) above projects with update highlights and tag pills"></td>
+    <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging ComfyUI: a small name pill follows the finger and a blue line shows where it will land"></td>
+    <td><img src="docs/screenshots/android-menu.png" width="200" alt="The menu of obs-studio: open the release page or repository, mark as seen, check now, move to tab, edit tags, rename, favorite, remove"></td>
     <td><img src="docs/screenshots/android-black.png" width="200" alt="The Black (OLED) theme on the Games tab"></td>
   </tr>
   <tr>
@@ -75,9 +75,9 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 ![The bottom of the window during a check: rows not reached yet read Checking..., and the bar says Checking 12 of 22 (50%) with a progress bar and a Stop button](docs/screenshots/progress.png)
 
 ### 🐓 Duplicates and renamed repositories
-*Show: Possible duplicates* groups forks and re-uploads of the same project (same repository name, same description, or a release link pointing at another listed project). Merge a group into one project, which keeps every tag and the favourite star, or mark it *Not duplicates*. Repositories renamed on GitHub are followed to their new address automatically.
+*Show: Possible duplicates* groups forks and re-uploads of the same project (same repository name, same description, or a release link pointing at another listed project). It looks in the tab shown; after a full check the status bar says if there are any. Merge a group into one project, which keeps every tag and the favourite star, or mark it *Not duplicates*. Repositories renamed on GitHub are followed to their new address automatically.
 
-![The Possible duplicates view: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
+![The Possible duplicates view on the Games tab: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
 
 ### 🐥 Two-way GitHub stars
 *Sync stars* pulls in everything a GitHub account has starred. With **Two-way sync** on, adding a GitHub project stars it on your account and removing one unstars it; *Star hand-added projects...* catches up the ones you added before. Settings spells out what each mode does and which token it needs.
