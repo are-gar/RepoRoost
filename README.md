@@ -61,7 +61,7 @@ To install, download `RepoRoost-Android-<version>.apk` from [Releases](https://g
 ### 🐔 Tags you can actually manage
 Give projects your own tags, shown as coloured pills (12 colours). Click a pill to show only that tag; right-click it to recolour it, take it off that project, or open **Tag settings**.
 
-<p align="center"><img src="docs/screenshots/tag-menu.png" width="700" alt="Right-clicking the Games pill: Show only Games, Color, Remove Games from this project, Tag settings"></p>
+<p align="center"><img src="docs/screenshots/tag-menu.png" width="700" alt="Right-clicking the 3DS pill of azahar: Show only 3DS, Color, Remove 3DS from this project, Tag settings"></p>
 
 Renaming or deleting a tag in *every* project lives in its own window, so a slip of the mouse can't wipe a tag out. It lists every tag with its project count.
 
@@ -74,7 +74,7 @@ Group projects into your own tabs (Games, Tools, Work...) with a colour each. Ne
 
 **Show > Search all tabs** makes a search or Show filter look in every tab, not just the one shown. The Repository column then names each project's tab (`owner/repo · in Games`), so *Possible duplicates* can pair a project in Main with one in another tab.
 
-<p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab: Check this tab, Rename, Color with a swatch for each colour, Tab rule, Move left, Move right, Delete tab, New tab"></p>
+<p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab in the sidebar: Check this tab, Rename, Color with a swatch for each colour, Tab rule, Move left, Move right, Delete tab, New tab"></p>
 
 ### 🥚 Auto-tag rules
 Write one rule per line, `Tags: words`, and every project you add or star-sync is tagged for you. Words match whole words in any case, and `recomp*` matches the start of a word. *Apply to all projects...* previews what would change first. Rules only ever add tags.
@@ -84,12 +84,12 @@ Write one rule per line, `Tags: words`, and every project you add or star-sync i
 ### 🐤 Progress you can see (and stop)
 While a check or star sync runs, the bottom bar shows how far it has got, the project being checked and the updates found so far. The taskbar button fills up too, rows not reached yet read *Checking...*, and **Stop** ends it early without losing what was already checked.
 
-![The bottom of the window during a check: rows not reached yet read Checking..., and the bar says Checking 12 of 22 (50%) with a progress bar and a Stop button](docs/screenshots/progress.png)
+![The list during a check: rows not reached yet read Checking..., and the bar under the list says Checking 1 of 8 (0%) with a progress bar and a Stop button](docs/screenshots/progress.png)
 
 ### 🐓 Duplicates and renamed repositories
 *Show: Possible duplicates* groups forks and re-uploads of the same project (same repository name, same description, or a release link pointing at another listed project). It looks in the tab shown; after a full check the status bar says if there are any. Merge a group into one project, which keeps every tag and the favourite star, or mark it *Not duplicates*. Repositories renamed on GitHub are followed to their new address automatically.
 
-![The Possible duplicates view on the Games tab: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
+![The Possible duplicates view on the Games tab: azahar-emu/azahar and SapphireRhodonite/azahar listed together, with the sidebar on the left and azahar's details on the right](docs/screenshots/duplicates.png)
 
 ### 🐤 Release notes
 Right-click a project > **Release notes...** shows the notes of its current release as plain text, with the downloads and their sizes, and a button that opens the release page. They are read when you ask (when the API limit has run out, GitHub's release feed supplies them). The Android app has the same thing in each project's menu.
