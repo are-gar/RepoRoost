@@ -275,9 +275,16 @@ impl App {
             self.set_status("Tags unchanged.");
             return;
         }
+        // tab rules: projects in Main that now carry a rule's tag move into its tab
+        let moved = {
+            let mut d = self.data.borrow_mut();
+            let d = &mut *d;
+            apply_tab_rules(&mut d.projects, &d.settings.tabs, Some(&keys))
+        };
         self.persist();
         self.render();
-        self.set_status(&format!("Tags updated for {} project(s).", changed));
+        let also = if moved > 0 { format!(" Tab rules moved {} into their tabs.", plural(moved, "project")) } else { String::new() };
+        self.set_status(&format!("Tags updated for {} project(s).{}", changed, also));
     }
 
     /// Ask for a new name for `old` and apply it to every project with that tag. The search box and

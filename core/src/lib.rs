@@ -17,6 +17,12 @@ mod dupes;
 pub use dupes::*;
 mod tabs;
 pub use tabs::*;
+mod cache;
+pub use cache::*;
+mod check;
+pub use check::*;
+mod notes;
+pub use notes::*;
 
 pub const APP_NAME: &str = "RepoRoost";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -90,6 +96,16 @@ pub trait Net {
     fn api_send(&self, method: &str, path: &str, token: &str) -> Result<u32, GitHubError> {
         let _ = (method, path, token);
         Err(GitHubError::Other("Not supported.".into()))
+    }
+    /// POST a JSON `body` to https://api.github.com{path} with the token; parsed JSON answer. Only
+    /// used for GraphQL (`/graphql`), which needs a token.
+    fn api_post(&self, path: &str, token: &str, body: &str) -> Result<Value, GitHubError> {
+        let _ = (path, token, body);
+        Err(GitHubError::Other("Not supported.".into()))
+    }
+    /// When the API rate limit resets (Unix seconds), as reported by the last API response.
+    fn rate_reset(&self) -> Option<i64> {
+        None
     }
 }
 
@@ -165,10 +181,10 @@ const PROJECT_KEYS: [&str; 20] = [
     "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics", "tab",
 ];
 /// The settings this version reads; anything else goes to `Settings::extra`.
-const SETTINGS_KEYS: [&str; 19] = [
+const SETTINGS_KEYS: [&str; 24] = [
     "token", "token_protected", "check_on_launch", "theme", "sort_col", "sort_asc", "github_user", "last_sync",
     "search_tags", "topics_as_tags", "stars_two_way", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
-    "tabs", "tab",
+    "tabs", "tab", "search_all_tabs", "check_every", "tray", "resume_keys", "resume_at",
 ];
 /// Unknown fields kept per object: at most this many, and at most this many bytes of JSON in all
 /// (an imported file cannot make the list huge).
@@ -188,6 +204,14 @@ pub fn unknown_fields(o: &serde_json::Map<String, Value>, known: &[&str]) -> ser
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Window size, position and maximized state, restored on the next start. Size is in logical
@@ -291,6 +315,21 @@ pub struct Settings {
     /// The tab shown, remembered between starts ("" = Main).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tab: String,
+    /// A search or Show filter looks in every tab, not only the one shown.
+    #[serde(skip_serializing_if = "is_false")]
+    pub search_all_tabs: bool,
+    /// Check every project every this many hours while the app runs (0 = off; Windows).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub check_every: u32,
+    /// Keep running in the notification area when the window is closed or minimized (Windows).
+    #[serde(skip_serializing_if = "is_false")]
+    pub tray: bool,
+    /// Projects a check could not reach because of the rate limit, checked at `resume_at` (Unix
+    /// seconds); see check.rs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resume_keys: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub resume_at: i64,
     /// Settings this version does not know, kept as they were.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -298,7 +337,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), tabs: Vec::new(), tab: String::new(), extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
+        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), tabs: Vec::new(), tab: String::new(), search_all_tabs: false, check_every: 0, tray: false, resume_keys: Vec::new(), resume_at: 0, extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
     }
 }
 
@@ -1021,6 +1060,8 @@ pub struct ImportReport {
     pub rules: usize,
     /// Merge: tabs added. Replace: tabs in the file (0 = the file had none, mine kept).
     pub tabs: usize,
+    /// Imported projects in Main that a tab rule moved into a tab.
+    pub moved: usize,
 }
 
 /// Import `projects` (from `parse_import(raw)`) and what else the file carries (tag colours, rules,
@@ -1030,6 +1071,7 @@ pub fn apply_import(data: &mut Data, raw: &Value, projects: Vec<Project>, replac
     let colors = parse_import_colors(raw);
     let rules = parse_import_rules(raw);
     let tabs = parse_import_tabs(raw);
+    let incoming: Vec<String> = projects.iter().map(project_key).collect();
     let s = &mut data.settings;
     let mut r = ImportReport::default();
     if replace {
@@ -1063,6 +1105,8 @@ pub fn apply_import(data: &mut Data, raw: &Value, projects: Vec<Project>, replac
     if find_tab(&s.tabs, &s.tab).is_none() {
         s.tab.clear();
     }
+    // tab rules: imported projects in Main that carry a rule's tag go to that tab
+    r.moved = apply_tab_rules(&mut data.projects, &s.tabs, Some(&incoming));
     r
 }
 
@@ -1079,6 +1123,9 @@ pub fn import_message(r: &ImportReport, replace: bool) -> String {
     }
     if r.tabs > 0 {
         m.push_str(&if replace { format!(" Tabs replaced ({}).", r.tabs) } else { format!(" {} added.", plural(r.tabs, "tab")) });
+    }
+    if r.moved > 0 {
+        m.push_str(&format!(" Tab rules moved {} into their tabs.", plural(r.moved, "project")));
     }
     m
 }
@@ -1163,6 +1210,14 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.update_color = s.get("update_color").and_then(|v| v.as_str()).map(|c| clean_update_color(c).to_string()).unwrap_or_default();
         data.settings.tabs = normalize_tabs(s.get("tabs"));
         data.settings.tab = clean_tab_name(&str_field(s.get("tab"), 100));
+        data.settings.search_all_tabs = s.get("search_all_tabs") == Some(&Value::Bool(true));
+        data.settings.check_every = s.get("check_every").and_then(|v| v.as_u64()).map_or(0, |h| h.min(24 * 7) as u32);
+        data.settings.tray = s.get("tray") == Some(&Value::Bool(true));
+        data.settings.resume_keys = match s.get("resume_keys") {
+            Some(Value::Array(a)) => a.iter().filter_map(|k| k.as_str()).filter(|k| k.len() <= 400).map(String::from).take(MAX_PROJECTS).collect(),
+            _ => Vec::new(),
+        };
+        data.settings.resume_at = if data.settings.resume_keys.is_empty() { 0 } else { s.get("resume_at").and_then(|v| v.as_i64()).unwrap_or(0).max(0) };
     }
     data.projects = parse_import(&v).map(|(p, _)| p).unwrap_or_default();
     reconcile_tabs(&mut data.settings.tabs, &mut data.projects);

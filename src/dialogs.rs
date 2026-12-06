@@ -38,6 +38,10 @@ const ID_TSRENAME: i32 = 702;
 const ID_TSDELETE: i32 = 703;
 const ID_STARSMODE: i32 = 313;
 const ID_STARFILL: i32 = 314;
+const ID_INTERVAL: i32 = 315;
+const ID_TRAY: i32 = 316;
+const ID_NOTES: i32 = 801;
+const ID_NOTESOPEN: i32 = 802;
 const STARS_MODES: [&str; 2] = ["Read only", "Two-way sync"];
 
 struct Dlg {
@@ -63,11 +67,17 @@ struct Dlg {
     stars: Cell<bool>,
     /// Name box: what to say when Save is pressed with an empty box ("" = the Rename tag text).
     empty_msg: RefCell<String>,
+    /// Text box (tab rule): the text is kept as typed (commas allowed, empty allowed).
+    raw: Cell<bool>,
+    /// Settings: "Check for updates every" (hours, 0 = off), saved with Save.
+    interval: Cell<u32>,
+    /// Release notes window: the release page.
+    url: RefCell<String>,
 }
 
 impl Dlg {
     fn new(app: &App) -> Dlg {
-        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0), stars: Cell::new(false), empty_msg: RefCell::new(String::new()) }
+        Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), tags: RefCell::new(Vec::new()), chips: RefCell::new(Vec::new()), chips_top: Cell::new(0), hover: Cell::new(-1), upd: Cell::new(0), topics: RefCell::new(Vec::new()), sugg: RefCell::new(Vec::new()), sugg_top: Cell::new(0), stars: Cell::new(false), empty_msg: RefCell::new(String::new()), raw: Cell::new(false), interval: Cell::new(0), url: RefCell::new(String::new()) }
     }
 }
 
@@ -170,7 +180,7 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg::new(app);
-        let dlg = make_dialog(app, parent, "Settings", 440, 564, &st);
+        let dlg = make_dialog(app, parent, "Settings", 440, 656, &st);
         if dlg.is_null() {
             return;
         }
@@ -184,7 +194,7 @@ pub fn show_settings(app: &App) {
         SendMessageW(edit, EM_SETLIMIT, 200, 0);
         child(
             dlg, app, "STATIC",
-            "Not needed for normal use: releases are read from GitHub's public feed. Needed for two-way GitHub stars (give it Starring: Read and write). Stored encrypted for your Windows account (unreadable on another PC or account) and never written to exported files.",
+            "Optional. With a token, GitHub projects are checked 50 at a time (GraphQL) and the API limit is 5,000 an hour instead of 60. Needed for two-way GitHub stars (Starring: Read and write). Stored encrypted for your Windows account and never exported.",
             SS_LEFT as u32, 0, ID_NOTE, 14, 68, 412, 74,
         );
         child(dlg, app, "STATIC", "GitHub username for Sync stars (blank = the token's owner)", SS_LEFT as u32, 0, 308, 14, 148, 412, 18);
@@ -217,12 +227,27 @@ pub fn show_settings(app: &App) {
             "Two-way sync: adding a GitHub project stars it, removing one unstars it, and \"Star hand-added projects...\" stars the ones you added before. Token: required, with Account permissions > Starring: Read and write.",
             SS_LEFT | 0x80, 0, ID_NOTE, 14, 410, 412, 58,
         );
-        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 474, 60, 28);
-        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 140 - 8 - 140, 474, 140, 28);
-        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 140, 474, 140, 28);
-        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 520, 84, 28);
-        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 520, 84, 28);
-        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 520, 84, 28);
+        // checks while the app runs, and the notification-area icon
+        let (every, tray) = {
+            let s = &app.data.borrow().settings;
+            (s.check_every, s.tray)
+        };
+        st.interval.set(every);
+        child(dlg, app, "STATIC", "Check every project for updates while running:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 474, 270, 28);
+        child(dlg, app, "BUTTON", &format!("{}  \u{25BE}", interval_text(every)), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_INTERVAL, 426 - 140, 474, 140, 28);
+        let tray_cb = child(dlg, app, "BUTTON", "Keep running in the notification area when closed", WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_TRAY, 14, 506, 412, 22);
+        SendMessageW(tray_cb, BM_SETCHECK, if tray { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
+        child(
+            dlg, app, "STATIC",
+            "New releases found while the window is hidden, or by a scheduled check, are announced with a notification.",
+            SS_LEFT | 0x80, 0, ID_NOTE, 14, 530, 412, 36,
+        );
+        child(dlg, app, "STATIC", "Tags:", SS_LEFT | SS_CENTERIMAGE, 0, 309, 14, 572, 60, 28);
+        child(dlg, app, "BUTTON", "Tag rules...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_RULESBTN, 426 - 140 - 8 - 140, 572, 140, 28);
+        child(dlg, app, "BUTTON", "Tag settings...", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_TAGSETBTN, 426 - 140, 572, 140, 28);
+        child(dlg, app, "BUTTON", "About", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 614, 84, 28);
+        child(dlg, app, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 614, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 614, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -370,6 +395,57 @@ pub fn show_name_box(app: &App, parent: HWND, title: &str, prompt: &str, initial
         SendMessageW(edit, EM_SETSEL, 0, -1);
         run_modal(parent, dlg, &st, app);
         if st.save.get() { st.tags.borrow().first().cloned() } else { None }
+    }
+}
+
+/// Like `show_name_box`, but the text is returned as typed (commas allowed, may be empty): for lists
+/// such as a tab rule's tags.
+pub fn show_text_box(app: &App, parent: HWND, title: &str, prompt: &str, initial: &str, note: &str, ok: &str) -> Option<String> {
+    unsafe {
+        let st = Dlg::new(app);
+        st.raw.set(true);
+        let dlg = make_dialog(app, parent, title, 440, 188, &st);
+        if dlg.is_null() {
+            return None;
+        }
+        child(dlg, app, "STATIC", prompt, SS_LEFT | SS_ENDELLIPSIS | 0x80, 0, 500, 14, 14, 412, 18);
+        let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 0, ID_NEWTAG, 22, 40, 396, 18);
+        SendMessageW(edit, EM_SETLIMIT, 600, 0);
+        SetWindowTextW(edit, w(initial).as_ptr());
+        child(dlg, app, "STATIC", note, SS_LEFT | 0x80, 0, ID_NOTE, 14, 70, 412, 60);
+        child(dlg, app, "BUTTON", ok, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 144, 84, 28);
+        child(dlg, app, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 144, 84, 28);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        run_modal(parent, dlg, &st, app);
+        if st.save.get() { st.tags.borrow().first().cloned() } else { None }
+    }
+}
+
+/// The Release notes window: the notes of a project's current release as text, with a button that
+/// opens the release page.
+pub fn show_notes(app: &App, name: &str, notes: &ReleaseNotes) {
+    unsafe {
+        let st = Dlg::new(app);
+        *st.url.borrow_mut() = notes.url.clone();
+        let title = format!("{} {}", name, if notes.tag.is_empty() { &notes.title } else { &notes.tag });
+        let dlg = make_dialog(app, app.hwnd.get(), &title, 640, 520, &st);
+        if dlg.is_null() {
+            return;
+        }
+        let head = child(dlg, app, "STATIC", &notes.title, SS_LEFT | SS_ENDELLIPSIS | 0x80, 0, ID_HEAD, 14, 10, 612, 26);
+        SendMessageW(head, WM_SETFONT, make_font("Segoe UI", 12, 700, app.dpi.get()) as usize, 1);
+        let edit = child(
+            dlg, app, "EDIT", "",
+            WS_TABSTOP | WS_VSCROLL | WS_BORDER | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32,
+            0, ID_NOTES, 14, 42, 612, 422,
+        );
+        SendMessageW(edit, EM_SETLIMIT, 0, 0);
+        SetWindowTextW(edit, w(&notes.display().replace('\n', "\r\n")).as_ptr());
+        child(dlg, app, "BUTTON", "Open release page", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_NOTESOPEN, 14, 478, 150, 28);
+        let close = child(dlg, app, "BUTTON", "Close", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_CLOSE, 626 - 84, 478, 84, 28);
+        SetFocus(close);
+        run_modal(app.hwnd.get(), dlg, &st, app);
     }
 }
 
@@ -820,6 +896,11 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             match id {
                 // Enter key: with text in the box it adds the tags; in an empty box it saves
+                ID_SAVE | 1 if !GetDlgItem(hwnd, ID_NEWTAG).is_null() && st.raw.get() => {
+                    *st.tags.borrow_mut() = vec![text_of(GetDlgItem(hwnd, ID_NEWTAG))];
+                    st.save.set(true);
+                    st.done.set(true);
+                }
                 ID_SAVE | 1 if !GetDlgItem(hwnd, ID_NEWTAG).is_null() => {
                     let name = clean_tag(&text_of(GetDlgItem(hwnd, ID_NEWTAG)));
                     if name.is_empty() {
@@ -883,10 +964,14 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                     {
                         let mut d = app.data.borrow_mut();
+                        let d = &mut *d;
                         for p in d.projects.iter_mut() {
                             apply_rules(p, &rules);
                         }
                         d.settings.tag_rules = rules;
+                        // tab rules follow the new tags
+                        let keys: Vec<String> = plan.iter().map(|(i, _)| project_key(&d.projects[*i])).collect();
+                        apply_tab_rules(&mut d.projects, &d.settings.tabs, Some(&keys));
                     }
                     app.persist();
                     app.render();
@@ -962,6 +1047,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let token = text_of(GetDlgItem(hwnd, ID_TOKEN)).trim().to_string();
                     let launch = SendMessageW(GetDlgItem(hwnd, ID_LAUNCH), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     let topics_on = SendMessageW(GetDlgItem(hwnd, ID_TOPICS), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+                    let tray_on = SendMessageW(GetDlgItem(hwnd, ID_TRAY), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     let typed_user = text_of(GetDlgItem(hwnd, ID_USER));
                     let user = if typed_user.trim().is_empty() {
                         String::new()
@@ -992,8 +1078,11 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         d.settings.check_on_launch = launch;
                         d.settings.topics_as_tags = topics_on;
                         d.settings.github_user = user;
+                        d.settings.check_every = st.interval.get();
+                        d.settings.tray = tray_on;
                     }
                     app.persist();
+                    app.update_tray();
                     app.render(); // the update highlight may have changed
                     app.set_status("Settings saved.");
                     st.save.set(true);
@@ -1031,6 +1120,27 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         st.upd.set((cmd - BASE) as usize);
                         let label = format!("{}  \u{25BE}", UPDATE_COLOR_NAMES[st.upd.get()]);
                         SetWindowTextW(GetDlgItem(hwnd, ID_UPDCOLOR), w(&label).as_ptr());
+                    }
+                }
+                ID_INTERVAL => {
+                    const BASE: u32 = 4300;
+                    let menu = CreatePopupMenu();
+                    for (i, h) in CHECK_INTERVALS.iter().enumerate() {
+                        AppendMenuW(menu, MF_STRING | if *h == st.interval.get() { MF_CHECKED } else { 0 }, (BASE + i as u32) as usize, w(&interval_text(*h)).as_ptr());
+                    }
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetWindowRect(GetDlgItem(hwnd, ID_INTERVAL), &mut rc);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, rc.right, rc.bottom, 0, hwnd, null()) as u32;
+                    DestroyMenu(menu);
+                    if cmd >= BASE && ((cmd - BASE) as usize) < CHECK_INTERVALS.len() {
+                        st.interval.set(CHECK_INTERVALS[(cmd - BASE) as usize]);
+                        SetWindowTextW(GetDlgItem(hwnd, ID_INTERVAL), w(&format!("{}  \u{25BE}", interval_text(st.interval.get()))).as_ptr());
+                    }
+                }
+                ID_NOTESOPEN => {
+                    let url = st.url.borrow().clone();
+                    if !url.is_empty() {
+                        shell_open(&url);
                     }
                 }
                 ID_COPYVER => {

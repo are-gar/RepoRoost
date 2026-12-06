@@ -49,6 +49,10 @@ pub struct Tab {
     pub name: String,
     /// Palette slot (see TAG_COLOR_NAMES; the GUIs hold the actual colours, the same as tag pills).
     pub color: usize,
+    /// Tab rule: a project in Main that gets one of these tags moves into this tab (see
+    /// `apply_tab_rules`). Empty = no rule.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// A tab name as stored: like a tag (one line, no commas, at most MAX_TAG_LEN characters). "Main"
@@ -85,7 +89,11 @@ pub fn normalize_tabs(raw: Option<&Value>) -> Vec<Tab> {
             Some(c) if (c as usize) < TAG_COLOR_NAMES.len() => c as usize,
             _ => next_color(&out),
         };
-        out.push(Tab { name, color });
+        let tags = match t.get("tags") {
+            Some(Value::Array(a)) => clean_tags(a.iter().filter_map(|x| x.as_str())),
+            _ => Vec::new(),
+        };
+        out.push(Tab { name, color, tags });
     }
     out
 }
@@ -96,6 +104,17 @@ pub fn in_tab(p: &Project, tab: &str) -> bool {
         None => tab.is_empty(),
         Some(t) => t.eq_ignore_ascii_case(tab),
     }
+}
+
+/// Is `p` listed while tab `tab` is shown? Its own tab's projects are; with `all_tabs` and a search
+/// or Show filter in use (`filtering`), every tab's projects are.
+pub fn listed_in(p: &Project, tab: &str, all_tabs: bool, filtering: bool) -> bool {
+    in_tab(p, tab) || (all_tabs && filtering)
+}
+
+/// The name of the tab `p` is in ("Main" for the built-in one).
+pub fn tab_name_of(p: &Project) -> &str {
+    p.tab.as_deref().unwrap_or(MAIN_TAB)
 }
 
 /// Keys of the projects in tab `tab` ("" = Main).
@@ -137,7 +156,7 @@ pub fn add_tab(tabs: &mut Vec<Tab>, name: &str) -> Result<String, String> {
         return Err(format!("You can have up to {} tabs.", MAX_TABS));
     }
     let color = next_color(tabs);
-    tabs.push(Tab { name: name.clone(), color });
+    tabs.push(Tab { name: name.clone(), color, tags: Vec::new() });
     Ok(name)
 }
 
@@ -243,14 +262,69 @@ pub fn parse_import_tabs(raw: &Value) -> Vec<Tab> {
 }
 
 /// Add the incoming tabs that are not here yet (same name, any case = the same tab; its colour here
-/// is kept). Returns how many were added.
+/// is kept, and it gets the incoming tab-rule tags it lacks). Returns how many were added.
 pub fn merge_tabs(mine: &mut Vec<Tab>, incoming: &[Tab]) -> usize {
     let mut n = 0;
     for t in incoming {
-        if find_tab(mine, &t.name).is_none() && mine.len() < MAX_TABS {
-            mine.push(t.clone());
+        match find_tab(mine, &t.name) {
+            Some(i) => {
+                if !t.tags.is_empty() {
+                    mine[i].tags = clean_tags(mine[i].tags.iter().chain(t.tags.iter()).map(|x| x.as_str()));
+                }
+            }
+            None if mine.len() < MAX_TABS => {
+                mine.push(t.clone());
+                n += 1;
+            }
+            None => {}
+        }
+    }
+    n
+}
+
+/// The tab a project with these tags belongs in by the tab rules: the first tab (in order) with one
+/// of its tags, if any.
+pub fn tab_for_tags(tabs: &[Tab], p: &Project) -> Option<String> {
+    if p.tags.is_empty() {
+        return None;
+    }
+    tabs.iter().find(|t| t.tags.iter().any(|tag| has_tag(p, &tag.to_lowercase()))).map(|t| t.name.clone())
+}
+
+/// Tab rules: move the projects in Main that carry a tab's rule tag into that tab. Only projects in
+/// Main move (a project put in a tab by hand stays where it is), and only those with these `keys`
+/// (None = every project). Returns how many moved.
+pub fn apply_tab_rules(projects: &mut [Project], tabs: &[Tab], keys: Option<&[String]>) -> usize {
+    if tabs.iter().all(|t| t.tags.is_empty()) {
+        return 0;
+    }
+    let mut n = 0;
+    for p in projects.iter_mut() {
+        if p.tab.is_some() || keys.is_some_and(|k| !k.contains(&project_key(p))) {
+            continue;
+        }
+        if let Some(t) = tab_for_tags(tabs, p) {
+            p.tab = Some(t);
             n += 1;
         }
     }
     n
+}
+
+/// Set the tab rule of tab `name` from typed text (tags separated by commas; "" = no rule).
+/// Ok(the cleaned tags) or Err(why not).
+pub fn set_tab_tags(tabs: &mut [Tab], name: &str, text: &str) -> Result<Vec<String>, String> {
+    let i = find_tab(tabs, name).ok_or_else(|| "That tab no longer exists.".to_string())?;
+    let tags = parse_tags(text);
+    tabs[i].tags = tags.clone();
+    Ok(tags)
+}
+
+/// "Projects tagged A or B move here", for menus and status lines; "" without a rule.
+pub fn tab_rule_text(t: &Tab) -> String {
+    match t.tags.len() {
+        0 => String::new(),
+        1 => format!("Projects tagged {} move here", t.tags[0]),
+        _ => format!("Projects tagged {} or {} move here", t.tags[..t.tags.len() - 1].join(", "), t.tags[t.tags.len() - 1]),
+    }
 }

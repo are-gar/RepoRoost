@@ -195,13 +195,15 @@ impl App {
         const C_DELETE: u32 = 5;
         const C_NEW: u32 = 6;
         const C_CHECK_ALL: u32 = 7;
+        const C_RULE: u32 = 8;
         const C_COLOR: u32 = 100;
         let hwnd = self.hwnd.get();
-        let (pos, count, color) = {
+        let (pos, count, color, rule) = {
             let d = self.data.borrow();
             let i = find_tab(&d.settings.tabs, name);
-            (i, d.settings.tabs.len(), i.map_or(usize::MAX, |i| d.settings.tabs[i].color))
+            (i, d.settings.tabs.len(), i.map_or(usize::MAX, |i| d.settings.tabs[i].color), i.map(|i| d.settings.tabs[i].tags.clone()).unwrap_or_default())
         };
+        let mut swatches = Vec::new();
         let cmd = unsafe {
             let menu = CreatePopupMenu();
             let add = |m: HMENU, id: u32, text: &str, flags: u32| {
@@ -220,8 +222,20 @@ impl App {
                 let colors = CreatePopupMenu();
                 for (i, c) in TAG_COLOR_NAMES.iter().enumerate() {
                     add(colors, C_COLOR + i as u32, c, if i == color { MF_CHECKED } else { 0 });
+                    // a swatch of the tab's own (deep) shade
+                    let bmp = self.swatch_rgb(hex(tab_rgb(i)));
+                    if !bmp.is_null() {
+                        let mut mi: MENUITEMINFOW = std::mem::zeroed();
+                        mi.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                        mi.fMask = MIIM_BITMAP;
+                        mi.hbmpItem = bmp;
+                        SetMenuItemInfoW(colors, C_COLOR + i as u32, 0, &mi);
+                        swatches.push(bmp);
+                    }
                 }
                 AppendMenuW(menu, MF_POPUP, colors as usize, w("Color").as_ptr());
+                let rule_text = if rule.is_empty() { "Tab rule...".to_string() } else { format!("Tab rule: {}...", rule.join(", ").replace('&', "&&")) };
+                add(menu, C_RULE, &rule_text, if rule.is_empty() { 0 } else { MF_CHECKED });
                 add(menu, C_LEFT, "Move left", if pos == Some(0) { MF_GRAYED } else { 0 });
                 add(menu, C_RIGHT, "Move right", if pos.map_or(true, |p| p + 1 >= count) { MF_GRAYED } else { 0 });
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -231,6 +245,9 @@ impl App {
             }
             let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, null()) as u32;
             DestroyMenu(menu);
+            for b in &swatches {
+                DeleteObject(*b as HGDIOBJ);
+            }
             cmd
         };
         match cmd {
@@ -272,6 +289,7 @@ impl App {
                     }
                 }
             },
+            C_RULE => self.edit_tab_rule(name),
             C_LEFT | C_RIGHT => {
                 shift_tab(&mut self.data.borrow_mut().settings.tabs, name, if cmd == C_LEFT { -1 } else { 1 });
                 self.persist();
@@ -301,6 +319,43 @@ impl App {
                 self.refresh_tabs();
             }
             _ => {}
+        }
+    }
+
+    /// Tab menu > Tab rule: the tags that move projects from Main into this tab. Saving applies the
+    /// rule to the projects in Main right away.
+    pub(super) fn edit_tab_rule(&self, name: &str) {
+        let hwnd = self.hwnd.get();
+        let now = {
+            let d = self.data.borrow();
+            find_tab(&d.settings.tabs, name).map(|i| d.settings.tabs[i].tags.join(", ")).unwrap_or_default()
+        };
+        let Some(typed) = dialogs::show_text_box(
+            self, hwnd, &format!("Tab rule for {}", name), "Tags that move a project from Main into this tab:", &now,
+            "Separate tags with commas; leave empty for no rule. The rule applies when a project gets the tag (Edit tags, tag rules, adding, star sync, import), and to the projects in Main now. Projects you put in another tab yourself stay there.",
+            "Save",
+        ) else {
+            return;
+        };
+        let result = {
+            let mut d = self.data.borrow_mut();
+            let d = &mut *d;
+            set_tab_tags(&mut d.settings.tabs, name, &typed).map(|tags| (tags, apply_tab_rules(&mut d.projects, &d.settings.tabs, None)))
+        };
+        match result {
+            Ok((tags, moved)) => {
+                self.persist();
+                self.render();
+                self.refresh_tabs();
+                if tags.is_empty() {
+                    self.set_status(&format!("The tab {} has no rule now.", name));
+                } else {
+                    self.set_status(&format!("Tab rule saved: projects tagged {} move into {}. {} moved from Main now.", tags.join(", "), name, plural(moved, "project")));
+                }
+            }
+            Err(e) => {
+                message_box(hwnd, &e, MB_OK | MB_ICONINFORMATION);
+            }
         }
     }
 

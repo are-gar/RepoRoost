@@ -1,7 +1,7 @@
 //! HTTPS through WinHTTP: no extra libraries, uses the Windows certificate store and proxy settings.
 
 use crate::winutil::*;
-use reporoost_core::{GitHubError, Net};
+use reporoost_core::{GitHubError, HttpCache, Net};
 use serde_json::Value;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -14,6 +14,10 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 pub struct WinHttpNet {
     session: *mut c_void,
     rate: AtomicI64, // -1 = unknown
+    /// When the API limit resets (Unix seconds); 0 = unknown.
+    reset: AtomicI64,
+    /// ETags and answers of the release lookups (see reporoost-core cache.rs).
+    pub cache: HttpCache,
 }
 
 // A WinHTTP session handle may be used from several threads.
@@ -33,6 +37,7 @@ struct Response {
     status: u32,
     remaining: Option<String>,
     reset: Option<String>,
+    etag: Option<String>,
     body: Vec<u8>,
 }
 
@@ -58,7 +63,7 @@ impl WinHttpNet {
             if !s.is_null() {
                 WinHttpSetTimeouts(s, 15_000, 15_000, 15_000, 15_000);
             }
-            WinHttpNet { session: s, rate: AtomicI64::new(-1) }
+            WinHttpNet { session: s, rate: AtomicI64::new(-1), reset: AtomicI64::new(0), cache: HttpCache::new() }
         }
     }
 
@@ -79,11 +84,49 @@ impl WinHttpNet {
         }
     }
 
-    fn get(&self, host: &str, port: u16, secure: bool, path: &str, headers: &str) -> Result<Response, GitHubError> {
-        self.request("GET", host, port, secure, path, headers)
+    /// A GET through the ETag cache: sends If-None-Match when the answer is remembered, and gives
+    /// back the remembered body (as a 200) when the server says 304 Not Modified.
+    fn get(&self, url: &str, host: &str, port: u16, secure: bool, path: &str, headers: &str) -> Result<Response, GitHubError> {
+        let mut h = headers.to_string();
+        if let Some(tag) = self.cache.etag(url) {
+            h.push_str(&format!("If-None-Match: {}\r\n", tag));
+        }
+        let mut r = self.request("GET", host, port, secure, path, &h, &[])?;
+        let body = String::from_utf8_lossy(&r.body).into_owned();
+        let (status, body) = self.cache.finish(url, r.status, r.etag.as_deref(), body);
+        r.status = status;
+        r.body = body.into_bytes();
+        Ok(r)
     }
 
-    fn request(&self, method: &str, host: &str, port: u16, secure: bool, path: &str, headers: &str) -> Result<Response, GitHubError> {
+    /// Read the remembered answers saved by `save_cache` (a missing or bad file = start empty).
+    pub fn load_cache(&mut self, path: &std::path::Path) {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            self.cache = HttpCache::from_json(&text);
+        }
+    }
+
+    /// Save the remembered answers if they changed.
+    pub fn save_cache(&self, path: &std::path::Path) {
+        if let Some(text) = self.cache.take_json_if_changed() {
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(".tmp");
+            if std::fs::write(&tmp, text.as_bytes()).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    fn note_rate(&self, r: &Response) {
+        if let Some(n) = r.remaining.as_deref().and_then(|s| s.trim().parse::<i64>().ok()) {
+            self.rate.store(n, Ordering::Relaxed);
+        }
+        if let Some(t) = r.reset.as_deref().and_then(|s| s.trim().parse::<i64>().ok()) {
+            self.reset.store(t, Ordering::Relaxed);
+        }
+    }
+
+    fn request(&self, method: &str, host: &str, port: u16, secure: bool, path: &str, headers: &str, body: &[u8]) -> Result<Response, GitHubError> {
         if self.session.is_null() {
             return Err(GitHubError::Network("Network error: could not start WinHTTP.".into()));
         }
@@ -97,7 +140,8 @@ impl WinHttpNet {
                 return Err(net_error(GetLastError()));
             }
             let h = w(headers);
-            if WinHttpSendRequest(req.0, h.as_ptr(), u32::MAX, null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, null_mut()) == 0 {
+            let (data, len) = if body.is_empty() { (null(), 0u32) } else { (body.as_ptr() as *const c_void, body.len() as u32) };
+            if WinHttpSendRequest(req.0, h.as_ptr(), u32::MAX, data, len, len, 0) == 0 || WinHttpReceiveResponse(req.0, null_mut()) == 0 {
                 return Err(net_error(GetLastError()));
             }
             let mut status: u32 = 0;
@@ -107,6 +151,7 @@ impl WinHttpNet {
             }
             let remaining = Self::query_text(req.0, "X-RateLimit-Remaining");
             let reset = Self::query_text(req.0, "X-RateLimit-Reset");
+            let etag = Self::query_text(req.0, "ETag");
             let mut body = Vec::new();
             let mut chunk = vec![0u8; 16 * 1024];
             loop {
@@ -122,7 +167,7 @@ impl WinHttpNet {
                     return Err(GitHubError::Other("The server's answer was too large.".into()));
                 }
             }
-            Ok(Response { status, remaining, reset, body })
+            Ok(Response { status, remaining, reset, etag, body })
         }
     }
 }
@@ -141,10 +186,9 @@ impl Net for WinHttpNet {
         if !token.is_empty() {
             headers.push_str(&format!("Authorization: Bearer {}\r\n", token));
         }
-        let r = self.get("api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers)?;
-        if let Some(n) = r.remaining.as_deref().and_then(|s| s.trim().parse::<i64>().ok()) {
-            self.rate.store(n, Ordering::Relaxed);
-        }
+        let url = format!("https://api.github.com{}", path);
+        let r = self.get(&url, "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers)?;
+        self.note_rate(&r);
         match r.status {
             200..=299 => serde_json::from_slice(&r.body).map_err(|_| GitHubError::Other("Unexpected response from GitHub.".into())),
             403 | 429 if r.remaining.as_deref().map(str::trim) == Some("0") => {
@@ -162,7 +206,8 @@ impl Net for WinHttpNet {
 
     fn feed_get(&self, owner: &str, repo: &str) -> Result<String, GitHubError> {
         let path = format!("/{}/{}/releases.atom", owner, repo);
-        let r = self.get("github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, &path, "User-Agent: RepoRoost\r\nAccept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\r\n")?;
+        let url = format!("https://github.com{}", path);
+        let r = self.get(&url, "github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, &path, "User-Agent: RepoRoost\r\nAccept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\r\n")?;
         match r.status {
             200..=299 => Ok(String::from_utf8_lossy(&r.body).into_owned()),
             404 => Err(GitHubError::not_found()),
@@ -174,7 +219,7 @@ impl Net for WinHttpNet {
 
     fn http_json(&self, url: &str) -> Result<Value, GitHubError> {
         let (secure, host, port, path) = split_url(url).ok_or_else(|| GitHubError::Other("Not a valid web address.".into()))?;
-        let r = self.get(&host, port, secure, &path, "Accept: application/json\r\nUser-Agent: RepoRoost\r\n")?;
+        let r = self.get(url, &host, port, secure, &path, "Accept: application/json\r\nUser-Agent: RepoRoost\r\n")?;
         match r.status {
             200..=299 => serde_json::from_slice(&r.body)
                 .map_err(|_| GitHubError::Other("Unexpected answer (not JSON). This does not look like a GitLab or Gitea/Forgejo server.".into())),
@@ -194,6 +239,30 @@ impl Net for WinHttpNet {
         if v < 0 { None } else { Some(v) }
     }
 
+    fn rate_reset(&self) -> Option<i64> {
+        let v = self.reset.load(Ordering::Relaxed);
+        if v <= 0 { None } else { Some(v) }
+    }
+
+    fn api_post(&self, path: &str, token: &str, body: &str) -> Result<Value, GitHubError> {
+        if token.is_empty() {
+            return Err(GitHubError::Other("GraphQL needs a token.".into()));
+        }
+        let headers = format!(
+            "Accept: application/json\r\nContent-Type: application/json\r\nUser-Agent: RepoRoost\r\nAuthorization: Bearer {}\r\n",
+            token
+        );
+        let r = self.request("POST", "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers, body.as_bytes())?;
+        self.note_rate(&r);
+        match r.status {
+            200..=299 => serde_json::from_slice(&r.body).map_err(|_| GitHubError::Other("Unexpected response from GitHub.".into())),
+            403 | 429 if r.remaining.as_deref().map(str::trim) == Some("0") => Err(GitHubError::RateLimit("GitHub GraphQL rate limit reached.".into())),
+            401 => Err(GitHubError::Other("GitHub rejected the token (401). Check it in Settings.".into())),
+            s if s >= 500 => Err(GitHubError::server_down(s)),
+            s => Err(GitHubError::Other(format!("GitHub returned HTTP {}.", s))),
+        }
+    }
+
     fn api_send(&self, method: &str, path: &str, token: &str) -> Result<u32, GitHubError> {
         if method != "PUT" && method != "DELETE" {
             return Err(GitHubError::Other("Not supported.".into()));
@@ -202,10 +271,8 @@ impl Net for WinHttpNet {
             "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: RepoRoost\r\nContent-Length: 0\r\nAuthorization: Bearer {}\r\n",
             token
         );
-        let r = self.request(method, "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers)?;
-        if let Some(n) = r.remaining.as_deref().and_then(|s| s.trim().parse::<i64>().ok()) {
-            self.rate.store(n, Ordering::Relaxed);
-        }
+        let r = self.request(method, "api.github.com", INTERNET_DEFAULT_HTTPS_PORT as u16, true, path, &headers, &[])?;
+        self.note_rate(&r);
         Ok(r.status)
     }
 }

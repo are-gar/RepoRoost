@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::AtomicBool;
 
 #[test]
 fn parse_repo_cases() {
@@ -1618,7 +1619,7 @@ fn tabs_saved_exported_and_imported() {
     let ex = build_export(&d.projects, &d.settings, "x");
     let incoming = parse_import_tabs(&ex);
     assert_eq!(incoming, d.settings.tabs);
-    let mut mine = vec![Tab { name: "games".into(), color: 1 }];
+    let mut mine = vec![Tab { name: "games".into(), color: 1, tags: Vec::new() }];
     assert_eq!(merge_tabs(&mut mine, &incoming), 0);
     assert_eq!(mine[0].color, 1);
     let mut theirs = parse_import(&ex).unwrap().0;
@@ -1723,4 +1724,314 @@ fn manual_order_by_dragging() {
     let back = parse_data(&data_to_json(&d)).unwrap();
     assert_eq!(names(&back.projects), "cba");
     assert_eq!(back.settings.sort_col, "manual");
+}
+
+// ---------------------------------------------------------------------------
+// 1.3.0: ETag cache, GraphQL batches, parallel checks, resume, tab rules, notes
+// ---------------------------------------------------------------------------
+#[test]
+fn cache_kind_and_trimming() {
+    assert_eq!(cache_kind("https://github.com/o/r/releases.atom"), Some(CacheKind::Feed));
+    assert_eq!(cache_kind("https://api.github.com/repos/o/r/releases?per_page=10"), Some(CacheKind::Json));
+    assert_eq!(cache_kind("https://api.github.com/repos/o/r/releases/latest"), Some(CacheKind::Json));
+    assert_eq!(cache_kind("https://api.github.com/repos/o/r/tags?per_page=1"), Some(CacheKind::Json));
+    assert_eq!(cache_kind("https://codeberg.org/api/v1/repos/o/r/releases?limit=10"), Some(CacheKind::Json));
+    assert_eq!(cache_kind("https://api.github.com/repos/o/r/releases/tags/v1"), None); // notes
+    assert_eq!(cache_kind("https://api.github.com/user/starred?per_page=100&page=1"), None);
+    assert_eq!(cache_kind("https://api.github.com/repos/o/r"), None);
+    // release notes, assets and authors are dropped; what the lookup reads stays
+    let body = json!([{"id": 7, "tag_name": "v9", "name": "Nine", "body": "long notes", "assets": [{"name": "x"}], "author": {"login": "a"},
+        "published_at": "2026-01-02T00:00:00Z", "html_url": "https://github.com/o/r/releases/tag/v9", "prerelease": true, "draft": false}]).to_string();
+    let small: Value = serde_json::from_str(&compact_json(&body).unwrap()).unwrap();
+    assert_eq!(small, json!([{"id": 7, "tag_name": "v9", "name": "Nine", "published_at": "2026-01-02T00:00:00Z", "html_url": "https://github.com/o/r/releases/tag/v9", "prerelease": true, "draft": false}]));
+    let tags = json!([{"name": "v0", "commit": {"sha": "abc", "url": "u"}, "zipball_url": "z"}]).to_string();
+    assert_eq!(serde_json::from_str::<Value>(&compact_json(&tags).unwrap()).unwrap(), json!([{"name": "v0", "commit": {"sha": "abc", "url": "u"}}]));
+    let gitlab = json!([{"tag_name": "1.0", "description": "notes", "_links": {"self": "https://gitlab.com/g/p/-/releases/1.0", "edit_url": "e"}}]).to_string();
+    assert_eq!(serde_json::from_str::<Value>(&compact_json(&gitlab).unwrap()).unwrap(), json!([{"tag_name": "1.0", "_links": {"self": "https://gitlab.com/g/p/-/releases/1.0"}}]));
+    // the trimmed feed still parses to the same release
+    let feed = format!("{}", FEED).replace("</title>\n    <author>", "</title><content type=\"html\">&lt;p&gt;big notes&lt;/p&gt;</content>\n    <author>");
+    let small = compact_feed(&feed);
+    assert!(!small.contains("big notes") && small.len() < feed.len());
+    assert_eq!(parse_feed(&small, "o", "r"), parse_feed(FEED, "o", "r"));
+    assert_eq!(parse_feed(&compact_feed("<feed></feed>"), "o", "r"), Ok(None));
+}
+
+#[test]
+fn cache_answers_304_and_saves() {
+    let c = HttpCache::new();
+    let url = "https://api.github.com/repos/o/r/releases/latest";
+    assert_eq!(c.etag(url), None);
+    let (st, body) = c.finish(url, 200, Some("W/\"abc\""), json!({"id": 1, "tag_name": "v1", "body": "x"}).to_string());
+    assert_eq!(st, 200);
+    assert!(!body.contains("body"));
+    assert_eq!(c.etag(url).as_deref(), Some("W/\"abc\""));
+    // not modified: the remembered answer comes back as a 200
+    let (st, again) = c.finish(url, 304, None, String::new());
+    assert_eq!((st, again.as_str()), (200, body.as_str()));
+    assert_eq!(c.take_hits(), 1);
+    assert_eq!(c.take_hits(), 0);
+    // URLs that are not release lookups pass through untouched and are never stored
+    let other = "https://api.github.com/repos/o/r";
+    assert_eq!(c.finish(other, 200, Some("e"), "{\"a\":1}".into()), (200, "{\"a\":1}".to_string()));
+    assert_eq!(c.etag(other), None);
+    // a 304 the cache cannot answer stays a 304 (the caller reports it)
+    assert_eq!(c.finish("https://github.com/x/y/releases.atom", 304, None, String::new()).0, 304);
+    // saved and read back
+    let text = c.take_json_if_changed().unwrap();
+    assert!(c.take_json_if_changed().is_none(), "nothing changed since");
+    let back = HttpCache::from_json(&text);
+    assert_eq!(back.etag(url).as_deref(), Some("W/\"abc\""));
+    assert_eq!(back.finish(url, 304, None, String::new()).1, body);
+    assert_eq!(HttpCache::from_json("junk").len(), 0);
+    // an answer without an ETag forgets the old one
+    c.finish(url, 200, None, json!({"id": 2}).to_string());
+    assert_eq!(c.etag(url), None);
+}
+
+fn gql_node(name: &str, latest: Value, nodes: Value) -> Value {
+    json!({"nameWithOwner": name, "latestRelease": latest, "releases": {"nodes": nodes}})
+}
+
+#[test]
+fn graphql_picks_like_rest() {
+    let stable = json!({"databaseId": 5, "tagName": "v1.0", "name": "One", "publishedAt": "2026-01-01T00:00:00Z", "url": "https://github.com/o/r/releases/tag/v1.0", "isPrerelease": false});
+    let pre = json!({"databaseId": 9, "tagName": "v2.0-rc1", "name": "", "publishedAt": null, "createdAt": "2026-02-01T00:00:00Z", "url": "https://github.com/o/r/releases/tag/v2.0-rc1", "isPrerelease": true, "isDraft": false});
+    let draft = json!({"databaseId": 11, "tagName": "v3", "isPrerelease": false, "isDraft": true});
+    let n = gql_node("O/R", stable.clone(), json!([draft, pre.clone(), stable.clone()]));
+    // stable only: latestRelease (same as /releases/latest)
+    let r = graphql_pick(&n, "o", "r", false).unwrap();
+    assert_eq!((r.id, r.tag.as_str(), r.source.as_str()), (Id::Int(5), "v1.0", "release"));
+    // whatever is newest: the first release that is not a draft; createdAt when not published
+    let r = graphql_pick(&n, "o", "r", true).unwrap();
+    assert_eq!((r.tag.as_str(), r.prerelease, r.published_at.as_str()), ("v2.0-rc1", true, "2026-02-01T00:00:00Z"));
+    // no stable release: the newest one (as REST falls back to the list)
+    let n2 = gql_node("o/r", Value::Null, json!([pre]));
+    assert_eq!(graphql_pick(&n2, "o", "r", false).unwrap().tag, "v2.0-rc1");
+    // no release at all (REST would look at tags), renamed, or missing: left to REST
+    assert!(graphql_pick(&gql_node("o/r", Value::Null, json!([])), "o", "r", true).is_none());
+    assert!(graphql_pick(&gql_node("new/name", stable, json!([])), "o", "r", true).is_none());
+    assert!(graphql_pick(&Value::Null, "o", "r", true).is_none());
+    // the query names every repository with an alias, quoted safely
+    let q = graphql_query(&[("o".into(), "r".into()), ("a-b".into(), "c.d".into())]);
+    assert!(q.contains("r0:repository(owner:\"o\",name:\"r\")") && q.contains("r1:repository(owner:\"a-b\",name:\"c.d\")"));
+}
+
+/// A network for the threaded engine (MockNet uses RefCell, which is not Sync).
+struct SyncNet {
+    calls: std::sync::Mutex<Vec<String>>,
+    graphql: Option<Value>,
+    limit_after: Option<usize>,
+}
+
+impl Net for SyncNet {
+    fn api_get(&self, path: &str, _t: &str) -> Result<Value, GitHubError> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            c.push(path.to_string());
+            c.len()
+        };
+        if self.limit_after.is_some_and(|l| n > l) {
+            return Err(GitHubError::RateLimit("GitHub API rate limit reached.".into()));
+        }
+        let repo = path.split('/').nth(3).unwrap_or("x").to_string();
+        Ok(json!([{"id": 1, "tag_name": format!("{}-v1", repo)}]))
+    }
+    fn feed_get(&self, _o: &str, _r: &str) -> Result<String, GitHubError> {
+        Err(GitHubError::not_found())
+    }
+    fn http_json(&self, url: &str) -> Result<Value, GitHubError> {
+        self.calls.lock().unwrap().push(url.to_string());
+        Ok(json!([{"id": 3, "tag_name": "h1"}]))
+    }
+    fn rate_remaining(&self) -> Option<i64> {
+        None
+    }
+    fn api_post(&self, path: &str, _t: &str, _b: &str) -> Result<Value, GitHubError> {
+        self.calls.lock().unwrap().push(format!("POST {}", path));
+        self.graphql.clone().ok_or(GitHubError::Other("no".into()))
+    }
+}
+
+fn item(owner: &str, repo: &str, host: &str) -> CheckItem {
+    CheckItem { key: format!("{}/{}", owner, repo), host: host.into(), kind: if host.is_empty() { None } else { Some("gitea".into()) }, owner: owner.into(), repo: repo.into(), include_pre: true }
+}
+
+#[test]
+fn run_check_batches_then_parallel() {
+    let items: Vec<CheckItem> = (0..7).map(|i| item("o", &format!("r{}", i), "")).chain([item("g", "h", "codeberg.org")]).collect();
+    // GraphQL answers r0 and r1; r2 is renamed (left to REST); the rest are missing from the answer
+    let rel = |t: &str| json!({"databaseId": 1, "tagName": t, "url": "https://github.com/o/x", "isPrerelease": false, "isDraft": false});
+    let data = json!({"data": {"r0": gql_node("o/r0", Value::Null, json!([rel("a")])), "r1": gql_node("o/r1", Value::Null, json!([rel("b")])), "r2": gql_node("o/moved", Value::Null, json!([rel("c")]))}});
+    let net = SyncNet { calls: Default::default(), graphql: Some(data), limit_after: None };
+    let seen = std::sync::Mutex::new(Vec::new());
+    let cancel = AtomicBool::new(false);
+    let run = run_check(&net, &items, "token", 3, &cancel, &|k, _| seen.lock().unwrap().push(k.to_string()));
+    assert_eq!((run.batched, run.batches), (2, 1));
+    assert_eq!(run.results.len(), 8);
+    assert!(run.unchecked.is_empty() && run.limit.is_none() && !run.stopped);
+    assert_eq!(seen.lock().unwrap().len(), 8);
+    let calls = net.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|c| c.starts_with("POST")).count(), 1);
+    assert!(!calls.iter().any(|c| c.contains("/r0/") || c.contains("/r1/")), "answered by GraphQL: {:?}", calls);
+    assert!(calls.iter().any(|c| c.contains("codeberg.org")));
+    let tag_of = |k: &str| run.results.iter().find(|(x, _)| x == k).and_then(|(_, r)| r.clone().ok().flatten()).map(|r| r.tag);
+    assert_eq!(tag_of("o/r0").as_deref(), Some("a"));
+    assert_eq!(tag_of("o/r2").as_deref(), Some("r2-v1"));
+    // without a token there is no GraphQL at all
+    let net = SyncNet { calls: Default::default(), graphql: None, limit_after: None };
+    let run = run_check(&net, &items, "", 4, &cancel, &|_, _| {});
+    assert_eq!((run.batched, run.results.len()), (0, 8));
+    assert!(!net.calls.lock().unwrap().iter().any(|c| c.starts_with("POST")));
+}
+
+#[test]
+fn run_check_stops_at_rate_limit_and_on_stop() {
+    let items: Vec<CheckItem> = (0..10).map(|i| item("o", &format!("r{}", i), "")).collect();
+    let net = SyncNet { calls: Default::default(), graphql: None, limit_after: Some(4) };
+    let cancel = AtomicBool::new(false);
+    let run = run_check(&net, &items, "", 1, &cancel, &|_, _| {});
+    assert_eq!(run.limit.as_deref(), Some("GitHub API rate limit reached."));
+    assert!(!run.stopped);
+    assert_eq!(run.results.len(), 4);
+    assert_eq!(run.unchecked, (4..10).map(|i| format!("o/r{}", i)).collect::<Vec<_>>());
+    // Stop before anything ran
+    let cancel = AtomicBool::new(true);
+    let run = run_check(&net, &items, "", 2, &cancel, &|_, _| {});
+    assert!(run.stopped && run.results.is_empty() && run.unchecked.len() == 10);
+}
+
+#[test]
+fn resume_after_rate_limit() {
+    let mut d = Data::default();
+    for r in ["a", "b", "c"] {
+        d.projects.push(normalize_project(&json!(format!("o/{}", r))).unwrap());
+    }
+    assert_eq!(resume_time(Some(1_000_600), 1_000_000), 1_000_630);
+    assert_eq!(resume_time(None, 1_000_000), 1_003_600);
+    assert_eq!(resume_time(Some(5), 1_000_000), 1_003_600); // in the past: an hour from now
+    plan_resume(&mut d.settings, &["o/a".into(), "o/b".into()], 2000);
+    plan_resume(&mut d.settings, &["o/b".into(), "o/c".into()], 2100);
+    assert_eq!(d.settings.resume_keys, ["o/a", "o/b", "o/c"]);
+    assert_eq!(d.settings.resume_at, 2100);
+    // saved and read back
+    let back = parse_data(&data_to_json(&d)).unwrap();
+    assert_eq!((back.settings.resume_keys.clone(), back.settings.resume_at), (d.settings.resume_keys.clone(), 2100));
+    // checked meanwhile: no longer waiting; not due yet: nothing
+    resume_done(&mut d.settings, &["o/a".into()]);
+    assert_eq!(take_resume(&mut d.settings, &d.projects, 2099), None);
+    // one was removed from the list
+    d.projects.retain(|p| p.repo != "c");
+    assert_eq!(take_resume(&mut d.settings, &d.projects, 2100), Some(vec!["o/b".to_string()]));
+    assert!(d.settings.resume_keys.is_empty() && d.settings.resume_at == 0);
+    assert!(!data_to_json(&d).contains("resume"), "nothing written when nothing waits");
+    resume_done(&mut d.settings, &["x".into()]);
+    assert!(resume_message("GitHub API rate limit reached. Resets at 14:05.", 6, "14:06").contains("6 projects not checked yet; they will be checked automatically at 14:06."));
+}
+
+#[test]
+fn tab_rules_move_tagged_projects() {
+    let mut tabs = Vec::new();
+    add_tab(&mut tabs, "Games").unwrap();
+    add_tab(&mut tabs, "Tools").unwrap();
+    assert_eq!(set_tab_tags(&mut tabs, "games", "Emulator, games ,"), Ok(vec!["Emulator".to_string(), "games".to_string()]));
+    set_tab_tags(&mut tabs, "Tools", "cli").unwrap();
+    assert!(set_tab_tags(&mut tabs, "nope", "x").is_err());
+    assert_eq!(tab_rule_text(&tabs[0]), "Projects tagged Emulator or games move here");
+    assert_eq!(tab_rule_text(&tabs[1]), "Projects tagged cli move here");
+    let mut ps: Vec<Project> = ["o/a", "o/b", "o/c", "o/d"].iter().map(|s| normalize_project(&json!(s)).unwrap()).collect();
+    ps[0].tags = vec!["GAMES".into()];
+    ps[1].tags = vec!["cli".into(), "emulator".into()]; // the first tab in order wins
+    ps[2].tags = vec!["cli".into()];
+    ps[2].tab = Some("Games".into()); // put in a tab by hand: stays
+    ps[3].tags = vec!["cli".into()];
+    // only these keys
+    assert_eq!(apply_tab_rules(&mut ps, &tabs, Some(&["o/a".to_string()])), 1);
+    assert_eq!(ps[0].tab.as_deref(), Some("Games"));
+    assert_eq!(ps[1].tab, None);
+    assert_eq!(apply_tab_rules(&mut ps, &tabs, None), 2);
+    assert_eq!((ps[1].tab.as_deref(), ps[2].tab.as_deref(), ps[3].tab.as_deref()), (Some("Games"), Some("Games"), Some("Tools")));
+    // the rule travels with the tabs (saved, exported, merged)
+    let mut d = Data::default();
+    d.settings.tabs = tabs.clone();
+    assert_eq!(parse_data(&data_to_json(&d)).unwrap().settings.tabs, tabs);
+    let mut mine = vec![Tab { name: "games".into(), color: 3, tags: vec!["retro".into()] }];
+    merge_tabs(&mut mine, &tabs);
+    assert_eq!(mine[0].tags, ["Emulator", "games", "retro"]);
+    assert_eq!(mine[0].color, 3);
+    // import: an incoming project in Main with a rule tag lands in the tab
+    let mut d = Data::default();
+    d.settings.tabs = tabs;
+    let raw = json!({"projects": [{"owner": "x", "repo": "y", "tags": ["Emulator"]}, {"owner": "x", "repo": "z"}]});
+    let (incoming, _) = parse_import(&raw).unwrap();
+    let r = apply_import(&mut d, &raw, incoming, false);
+    assert_eq!(r.moved, 1);
+    assert_eq!(d.projects[0].tab.as_deref(), Some("Games"));
+    assert!(import_message(&r, false).contains("Tab rules moved 1 project into their tabs."));
+    // the all-tabs view
+    assert!(listed_in(&d.projects[0], "", true, true) && !listed_in(&d.projects[0], "", true, false) && !listed_in(&d.projects[0], "", false, true));
+    assert_eq!((tab_name_of(&d.projects[0]), tab_name_of(&d.projects[1])), ("Games", "Main"));
+}
+
+#[test]
+fn new_settings_round_trip() {
+    let mut d = Data::default();
+    assert!(!data_to_json(&d).contains("check_every"));
+    d.settings.search_all_tabs = true;
+    d.settings.check_every = 6;
+    d.settings.tray = true;
+    let back = parse_data(&data_to_json(&d)).unwrap();
+    assert!(back.settings.search_all_tabs && back.settings.tray);
+    assert_eq!(back.settings.check_every, 6);
+    assert_eq!(parse_data(r#"{"settings": {"check_every": 99999, "resume_at": 5}}"#).unwrap().settings.check_every, 168);
+    assert_eq!(parse_data(r#"{"settings": {"resume_at": 5}}"#).unwrap().settings.resume_at, 0, "no keys, no wait");
+}
+
+#[test]
+fn schedule_times() {
+    assert_eq!(iso_seconds("1970-01-02T00:00:00"), Some(86400));
+    assert_eq!(iso_seconds("2026-12-06T10:30:15").unwrap() - iso_seconds("2026-12-05T10:30:15").unwrap(), 86400);
+    assert_eq!(iso_seconds("2024-03-01T00:00").unwrap() - iso_seconds("2024-02-28T00:00").unwrap(), 2 * 86400); // leap year
+    assert_eq!(iso_seconds("junk"), None);
+    assert!(!auto_check_due("2026-12-06T10:00:00", "2026-12-06T12:00:00", 0));
+    assert!(!auto_check_due("2026-12-06T10:00:00", "2026-12-06T12:59:59", 3));
+    assert!(auto_check_due("2026-12-06T10:00:00", "2026-12-06T13:00:00", 3));
+    assert!(auto_check_due("", "2026-12-06T13:00:00", 3));
+    assert!(auto_check_due("2026-12-07T10:00:00", "2026-12-06T13:00:00", 3), "clock went back");
+    assert_eq!(interval_text(0), "Off");
+    assert_eq!(interval_text(6), "Every 6 hours");
+    assert_eq!(interval_text(24), "Once a day");
+}
+
+#[test]
+fn notes_as_plain_text() {
+    let md = "## What's new\r\n\r\n* **Faster** checks (`GraphQL`)\r\n- [Docs](https://x.y/z) updated\n  + nested\n\n\n\n![shot](https://x/y.png)\n<!-- hidden -->\n<details><summary>More</summary>\n\nHidden &amp; shown\n</details>\n---\n```\ncode line\n```\n> quoted\na < b";
+    let t = notes_text(md);
+    assert_eq!(t, "What's new\n\n\u{2022} Faster checks (GraphQL)\n\u{2022} Docs updated\n  \u{2022} nested\n\nMore\n\nHidden & shown\n\n    code line\n\u{2502} quoted\na < b");
+    let n = ReleaseNotes { title: "v1".into(), tag: "v1".into(), published: "2026-12-01".into(), url: "u".into(), text: "".into(), assets: vec![("app.exe".into(), 3 * 1024 * 1024 + 1), ("src.zip".into(), 0)] };
+    assert_eq!(n.display(), "Published 2026-12-01\n\nThis release has no notes.\n\nDownloads:\n\u{2022} app.exe (3.0 MB)\n\u{2022} src.zip");
+    assert_eq!(size_text(2048), "2 KB");
+    assert_eq!(size_text(10), "10 bytes");
+}
+
+#[test]
+fn notes_fetch_per_host() {
+    let mut p = normalize_project(&json!({"owner": "o", "repo": "r", "latest": {"id": 1, "tag": "v1/x", "url": "https://github.com/o/r/releases/tag/v1"}})).unwrap();
+    let net = MockNet::new(Err(GitHubError::not_found())).on("/repos/o/r/releases/tags/v1%2Fx", Ok(json!({"name": "Big one", "body": "**hi**", "published_at": "2026-11-30T00:00:00Z", "html_url": "https://github.com/o/r/releases/tag/v1", "assets": [{"name": "a.apk", "size": 2048}]})));
+    let n = fetch_release_notes(&net, &p, "").unwrap();
+    assert_eq!((n.title.as_str(), n.text.as_str(), n.published.as_str(), n.assets.clone()), ("Big one", "hi", "2026-11-30", vec![("a.apk".to_string(), 2048)]));
+    // rate-limited: the feed's copy of the notes
+    let feed = r#"<feed><entry><id>x</id><link rel="alternate" href="https://github.com/o/r/releases/tag/v1%2Fx"/><title>From feed</title><updated>2026-11-29T00:00:00Z</updated><content type="html">&lt;p&gt;Fixed &amp;amp; faster&lt;/p&gt;</content></entry></feed>"#;
+    let net = MockNet::new(Ok(feed.into())).on("/repos/o/r/releases/tags/", Err(GitHubError::RateLimit("limit".into())));
+    let n = fetch_release_notes(&net, &p, "").unwrap();
+    assert_eq!((n.title.as_str(), n.text.as_str()), ("From feed", "Fixed & faster"));
+    // a git tag has no notes; no release at all is an error
+    p.latest.as_mut().unwrap().source = "tag".into();
+    assert!(fetch_release_notes(&net, &p, "").unwrap().text.contains("git tag"));
+    p.latest = None;
+    assert!(matches!(fetch_release_notes(&net, &p, ""), Err(GitHubError::NoReleases(_))));
+    // GitLab: description and asset links
+    let g = normalize_project(&json!({"owner": "grp", "repo": "proj", "host": "gitlab.com", "kind": "gitlab", "latest": {"id": "1.0", "tag": "1.0"}})).unwrap();
+    let net = MockNet::new(Err(GitHubError::not_found())).url("https://gitlab.com/api/v4/projects/grp%2Fproj/releases/1.0", Ok(json!({"name": "", "description": "# Notes", "released_at": "2026-10-01T00:00:00Z", "assets": {"links": [{"name": "bin.tar.gz"}]}})));
+    let n = fetch_release_notes(&net, &g, "").unwrap();
+    assert_eq!((n.title.as_str(), n.text.as_str(), n.assets.len()), ("1.0", "Notes", 1));
 }
