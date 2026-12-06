@@ -93,7 +93,7 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 ### 🐤 Release notes
 Right-click a project > **Release notes...** shows the notes of its current release as plain text, with the downloads and their sizes, and a button that opens the release page. They are read when you ask (when the API limit has run out, GitHub's release feed supplies them). The Android app has the same thing in each project's menu.
 
-<p align="center"><img src="docs/screenshots/release-notes.png" width="560" alt="The Release notes window for a release: the notes as plain text with headings and bullets, a list of downloads with sizes, and Open release page and Close buttons"></p>
+<p align="center"><img src="docs/screenshots/release-notes.png" width="560" alt="The Release notes window for OBS Studio 33.0.3: the notes as plain text with headings and bullets, with Open release page and Close buttons"></p>
 
 ### 🪺 Runs quietly in the background
 Settings > **Check every project for updates while running** (every hour up to once a day) and **Keep running in the notification area when closed**. Closing or minimizing the window then leaves a small hen in the notification area. Click it to bring the window back; right-click it to check now or exit. New releases found by a scheduled check, or while the window is hidden, pop up as a notification; click it to see them.
