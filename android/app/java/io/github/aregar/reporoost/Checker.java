@@ -55,15 +55,16 @@ final class Checker {
     private Checker() {}
 
     /**
-     * Check {@code keys}, or when null every project of tab {@code tab} ("" = every project). The
+     * Check {@code keys}, or when null every project of tab {@code tab} ("" = Main, null = every
+     * project in every tab; only that counts as a full check). The
      * caller must have set {@link #running} (and clears it afterwards).
      */
     static Result run(Context ctx, List<String> keys, String tab, Listener listener, AtomicBoolean cancel) {
         Core.open(ctx);
-        boolean all = keys == null && tab.isEmpty();
+        boolean all = keys == null && tab == null;
         if (keys == null) {
             keys = new ArrayList<>();
-            JSONArray a = Core.run("checkKeys", Core.args("tab", tab)).optJSONArray("keys");
+            JSONArray a = Core.run("checkKeys", tab == null ? Core.args("all", true) : Core.args("tab", tab)).optJSONArray("keys");
             for (int i = 0; a != null && i < a.length(); i++) {
                 keys.add(a.optString(i));
             }

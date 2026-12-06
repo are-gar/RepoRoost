@@ -1553,7 +1553,8 @@ fn tabs_add_rename_delete_move() {
     assert_eq!(add_tab(&mut tabs, "Tools").unwrap(), "Tools");
     assert_ne!(tabs[0].color, tabs[1].color); // new tabs get distinct colours
     assert!(add_tab(&mut tabs, "games").is_err()); // same name, any case
-    assert!(add_tab(&mut tabs, "all").is_err()); // reserved for the built-in tab
+    assert!(add_tab(&mut tabs, "main").is_err()); // reserved for the built-in tab
+    assert!(add_tab(&mut tabs, "all").is_err()); // its old name, still reserved
     assert!(add_tab(&mut tabs, " , ").is_err());
 
     let keys = vec![project_key(&ps[0]), project_key(&ps[1])];
@@ -1561,11 +1562,17 @@ fn tabs_add_rename_delete_move() {
     assert_eq!(ps[0].tab.as_deref(), Some("Games")); // the tab's own spelling
     assert_eq!(move_to_tab(&mut ps, &tabs, &keys, "Games"), 0); // already there
     assert_eq!(move_to_tab(&mut ps, &tabs, &keys, "Nope"), 0); // unknown tab: nothing moves
-    assert!(in_tab(&ps[0], "games") && in_tab(&ps[0], "") && !in_tab(&ps[2], "Games"));
+    // a project moved into a tab leaves Main; the others stay there
+    assert!(in_tab(&ps[0], "games") && !in_tab(&ps[0], "") && !in_tab(&ps[2], "Games") && in_tab(&ps[2], ""));
     assert_eq!(tab_keys(&ps, "Games").len(), 2);
-    assert_eq!(tab_keys(&ps, "").len(), 3);
+    assert_eq!(tab_keys(&ps, ""), vec![project_key(&ps[2])]);
     ps[0].latest = Some(rel(2, "v2", "2026-01-01"));
-    assert_eq!(tab_stats(&ps, &tabs), vec![(3, 1), (2, 1), (0, 0)]);
+    assert_eq!(tab_stats(&ps, &tabs), vec![(1, 0), (2, 1), (0, 0)]);
+    // moving back to Main ("")
+    let k1 = vec![project_key(&ps[1])];
+    assert_eq!(move_to_tab(&mut ps, &tabs, &k1, ""), 1);
+    assert!(in_tab(&ps[1], "") && !in_tab(&ps[1], "Games"));
+    assert_eq!(move_to_tab(&mut ps, &tabs, &k1, "Games"), 1);
 
     assert!(rename_tab(&mut tabs, &mut ps, "games", "tools").is_err()); // would clash
     assert_eq!(rename_tab(&mut tabs, &mut ps, "games", "Play").unwrap(), "Play");
@@ -1577,7 +1584,7 @@ fn tabs_add_rename_delete_move() {
     assert_eq!(tabs[1].color, 11);
 
     assert_eq!(delete_tab(&mut tabs, &mut ps, "Play"), 2);
-    assert!(ps.iter().all(|p| p.tab.is_none())); // projects are kept, only in All now
+    assert!(ps.iter().all(|p| p.tab.is_none())); // projects are kept, back in Main
     assert_eq!(tabs.len(), 1);
 }
 
@@ -1599,13 +1606,13 @@ fn tabs_saved_exported_and_imported() {
     // no tabs: nothing written
     assert!(!data_to_json(&Data::default()).contains("\"tabs\""));
 
-    // a file naming a tab that is not in its list gets the tab; an unknown current tab falls back to All
+    // a file naming a tab that is not in its list gets the tab; an unknown current tab falls back to Main
     let odd = parse_data(r#"{"settings": {"tab": "Gone"}, "projects": [{"owner": "o", "repo": "r", "tab": " Music "}]}"#).unwrap();
     assert_eq!(odd.settings.tabs.len(), 1);
     assert_eq!(odd.settings.tabs[0].name, "Music");
     assert_eq!(odd.projects[0].tab.as_deref(), Some("Music"));
     assert_eq!(odd.settings.tab, "");
-    assert!(normalize_tabs(Some(&json!([{"name": "A", "color": 99}, {"name": "a"}, {"name": "All"}, "junk"]))).len() == 1);
+    assert!(normalize_tabs(Some(&json!([{"name": "A", "color": 99}, {"name": "a"}, {"name": "All"}, {"name": "main"}, "junk"]))).len() == 1);
 
     // export carries the tabs and each project's tab; merging adds missing tabs and keeps mine
     let ex = build_export(&d.projects, &d.settings, "x");
@@ -1661,7 +1668,7 @@ fn import_merge_and_replace_everything() {
     let r = apply_import(&mut mine2, &raw, parse_import(&raw).unwrap().0, true);
     assert_eq!(mine2.projects, src.projects);
     assert_eq!(mine2.settings.tabs, src.settings.tabs);
-    assert_eq!(mine2.settings.tab, ""); // "Work" is gone: back to All
+    assert_eq!(mine2.settings.tab, ""); // "Work" is gone: back to Main
     assert_eq!(import_message(&r, true), "Imported: list replaced with 2 projects. Auto-tag rules replaced (1). Tabs replaced (1).");
 
     // an old export (projects only) replaces the list but keeps my rules and tabs
@@ -1684,7 +1691,7 @@ fn tab_colours_readable_with_white_text() {
     }
     let contrast = |c: u32| 1.05 / (lum(c) + 0.05);
     assert_eq!(TAB_COLORS.len(), TAG_COLOR_NAMES.len()); // one per colour name
-    for (i, &c) in TAB_COLORS.iter().chain(std::iter::once(&ALL_TAB_COLOR)).enumerate() {
+    for (i, &c) in TAB_COLORS.iter().chain(std::iter::once(&MAIN_TAB_COLOR)).enumerate() {
         assert!(contrast(c) >= 4.5, "tab colour {} (#{:06X}) has contrast {:.2} with white", i, c, contrast(c));
     }
     assert_eq!(tab_rgb(12), TAB_COLORS[0]);

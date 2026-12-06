@@ -1,4 +1,4 @@
-//! The tab strip between the filter row and the list: "All" plus the user's own coloured tabs, and
+//! The tab strip between the filter row and the list: "Main" plus the user's own coloured tabs, and
 //! a "+" pill that adds one. Painted by the main window (WM_ERASEBKGND) like the rounded search
 //! boxes; clicks arrive as WM_LBUTTONDOWN / WM_CONTEXTMENU on the main window.
 //!
@@ -13,7 +13,7 @@ pub(super) const M_MOVE_NONE: u32 = 6000;
 pub(super) const M_MOVE_BASE: u32 = 6001;
 
 impl App {
-    /// The tab shown ("" = All).
+    /// The tab shown ("" = Main).
     pub(super) fn current_tab(&self) -> String {
         self.data.borrow().settings.tab.clone()
     }
@@ -89,7 +89,7 @@ impl App {
             let selected = name.eq_ignore_ascii_case(&current);
             // Every tab is filled with its colour (deep shades: white text reads on all of them, see
             // TAB_COLORS); the one shown gets a ring in the text colour and bold text.
-            let fill = hex(if colors[i] == usize::MAX { ALL_TAB_COLOR } else { tab_rgb(colors[i]) });
+            let fill = hex(if colors[i] == usize::MAX { MAIN_TAB_COLOR } else { tab_rgb(colors[i]) });
             let (line, text) = (if selected { p.fg } else { fill }, hex(0xFFFFFF));
             let br = CreateSolidBrush(fill);
             let pen = CreatePen(PS_SOLID, if selected { self.s(2) } else { 1 }, line);
@@ -124,7 +124,7 @@ impl App {
         }
     }
 
-    /// The tab under a client point: Some(Some(name)) a tab ("" = All), Some(None) the "+" pill.
+    /// The tab under a client point: Some(Some(name)) a tab ("" = Main), Some(None) the "+" pill.
     pub(super) fn tab_at(&self, x: i32, y: i32) -> Option<Option<String>> {
         let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         if inside(&self.plus_rect.get()) {
@@ -146,7 +146,7 @@ impl App {
             let i = if name.is_empty() { 0 } else { find_tab(&d.settings.tabs, name).map_or(0, |i| i + 1) };
             tab_stats(&d.projects, &d.settings.tabs).get(i).copied().unwrap_or((0, 0))
         };
-        let label = if name.is_empty() { ALL_TAB } else { name };
+        let label = if name.is_empty() { MAIN_TAB } else { name };
         self.set_status(&format!("{}: {}, {}. Check for updates checks this tab.", label, plural(n, "project"), plural(u, "update")));
     }
 
@@ -171,7 +171,7 @@ impl App {
         loop {
             let typed = dialogs::show_name_box(
                 self, self.hwnd.get(), "New tab", "Name of the new tab:", "",
-                "Move projects into it with right-click > Move to tab. Each tab is checked for updates on its own; All shows every project.",
+                "Move projects into it with right-click > Move to tab; they leave Main. New projects go into the tab shown. Each tab is checked for updates on its own.",
                 "Add",
             )?;
             let r = add_tab(&mut self.data.borrow_mut().settings.tabs, &typed);
@@ -186,7 +186,7 @@ impl App {
         }
     }
 
-    /// Right-click menu of a tab ("" = All) at screen point (x, y).
+    /// Right-click menu of a tab ("" = Main) at screen point (x, y).
     pub(super) fn tab_menu(&self, name: &str, x: i32, y: i32) {
         const C_CHECK: u32 = 1;
         const C_RENAME: u32 = 2;
@@ -194,6 +194,7 @@ impl App {
         const C_RIGHT: u32 = 4;
         const C_DELETE: u32 = 5;
         const C_NEW: u32 = 6;
+        const C_CHECK_ALL: u32 = 7;
         const C_COLOR: u32 = 100;
         let hwnd = self.hwnd.get();
         let (pos, count, color) = {
@@ -207,7 +208,9 @@ impl App {
                 AppendMenuW(m, MF_STRING | flags, id as usize, w(text).as_ptr());
             };
             if name.is_empty() {
-                add(menu, C_CHECK, "Check all projects", if self.busy.get() { MF_GRAYED } else { 0 });
+                let grey = if self.busy.get() { MF_GRAYED } else { 0 };
+                add(menu, C_CHECK, "Check this tab", grey);
+                add(menu, C_CHECK_ALL, "Check all projects (every tab)", grey);
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 add(menu, C_NEW, "New tab...", 0);
             } else {
@@ -235,6 +238,7 @@ impl App {
                 self.select_tab(name);
                 self.check_updates();
             }
+            C_CHECK_ALL => self.check_projects(None),
             C_NEW => {
                 if let Some(n) = self.new_tab() {
                     self.select_tab(&n);
@@ -275,7 +279,7 @@ impl App {
             }
             C_DELETE => {
                 let n = tab_keys(&self.data.borrow().projects, name).len();
-                let text = format!("Delete the tab \"{}\"?\n\nIts {} stay in the list (under All); only the tab goes.", name, plural(n, "project"));
+                let text = format!("Delete the tab \"{}\"?\n\nIts {} go back to Main; only the tab goes.", name, plural(n, "project"));
                 if message_box(hwnd, &text, MB_YESNO | MB_ICONQUESTION) == IDYES {
                     {
                         let mut d = self.data.borrow_mut();
@@ -308,7 +312,7 @@ impl App {
         let first = keys.first().map(tab_of).unwrap_or(None);
         let same = keys.iter().all(|k| tab_of(k) == first);
         let checked = |b: bool| if b { MF_CHECKED } else { 0 };
-        AppendMenuW(sub, MF_STRING | checked(same && first.is_none()), M_MOVE_NONE as usize, w("No tab (only in All)").as_ptr());
+        AppendMenuW(sub, MF_STRING | checked(same && first.is_none()), M_MOVE_NONE as usize, w(MAIN_TAB).as_ptr());
         if !d.settings.tabs.is_empty() {
             AppendMenuW(sub, MF_SEPARATOR, 0, null());
         }
@@ -346,13 +350,13 @@ impl App {
         self.persist();
         self.render();
         self.refresh_tabs();
-        let dest = if target.is_empty() { "no tab (only in All)".to_string() } else { format!("the tab {}", target) };
+        let dest = if target.is_empty() { MAIN_TAB.to_string() } else { format!("the tab {}", target) };
         self.set_status(&format!("Moved {} to {}.", plural(n, "project"), dest));
     }
 }
 
-/// "Games" or "Games · 3" (3 updates); "All" for the built-in tab.
+/// "Games" or "Games · 3" (3 updates); "Main" for the built-in tab.
 fn tab_label(name: &str, (_, updates): (usize, usize)) -> String {
-    let n = if name.is_empty() { ALL_TAB } else { name };
+    let n = if name.is_empty() { MAIN_TAB } else { name };
     if updates > 0 { format!("{} \u{b7} {}", n, updates) } else { n.to_string() }
 }

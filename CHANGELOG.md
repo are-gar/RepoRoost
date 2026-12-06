@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0] - 2026-12-05
+
+### Main tab
+- The built-in **All** tab is now **Main**. New projects go into Main (or into the tab shown when you add them), and a project moved into one of your tabs **leaves Main**: every project is in exactly one tab. *Move to tab > Main* puts it back; deleting a tab sends its projects back to Main.
+- *Check for updates* on Main checks the projects in Main. With no tabs of your own that is every project, as before. Right-click Main > **Check all projects (every tab)** checks everything; that and the check on launch count as a sync.
+- "Main" and "All" are reserved tab names. The file format is unchanged: projects without a `"tab"` are the ones in Main.
+
+## [Android 1.1.0] - 2026-12-05
+
+- **Pull down to refresh**: with the list at its top, drag it down until the spinner fills and let go to check the tab shown for updates.
+- The **Main** tab, as in Windows 1.2.0: it holds the projects that are in none of your tabs; dropping a project on Main moves it back there. Long-press Main for *Check this tab* or *Check all projects (every tab)*. The check on launch and background checks still check every project.
+
 ## [1.1.0] - 2026-12-05
 
 🐣 **Tabs, and RepoRoost for Android.** Windows 1.1.0 and the first Android release (Android 1.0.0, see below) read and write the same `projects.json` / export format. The file format number (`"min_version"`) stays `2.6.0`: the new fields are ones older versions keep untouched when they save.

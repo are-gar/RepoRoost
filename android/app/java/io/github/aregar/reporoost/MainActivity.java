@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
     private String message = "";
     private boolean dark;
     private int updateColor;
-    /** The tab strip under the search bar, and the tabs it shows (from the last refresh; All first). */
+    /** The tab strip under the search bar, and the tabs it shows (from the last refresh; Main first). */
     private LinearLayout tabBox;
     private HorizontalScrollView tabScroll;
     private JSONArray tabs = new JSONArray();
@@ -134,6 +134,8 @@ public class MainActivity extends Activity {
     /** Drag and drop (tap and hold a project): the list, the project being dragged and its tab, where
      *  it would land (an index into the rows, 0..count; -1 = nowhere), and the edge auto-scroll. */
     private ListView listView;
+    /** Pull the list down (at its top) to check the tab shown. */
+    private PullToRefresh pull;
     private String dragKey;
     private String dragTab = "";
     private int dropIndex = -1;
@@ -170,8 +172,8 @@ public class MainActivity extends Activity {
         loadSettings();
         handleIntent(getIntent());
         refresh();
-        if (state == null && Core.run("getSettings", null).optBoolean("checkOnLaunch", true) && adapter.getCount() > 0) {
-            startCheck(null);
+        if (state == null && Core.run("getSettings", null).optBoolean("checkOnLaunch", true) && Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal") > 0) {
+            startCheck(null, true);
         }
     }
 
@@ -397,7 +399,19 @@ public class MainActivity extends Activity {
         listBox.setOrientation(LinearLayout.VERTICAL);
         listBox.addView(empty, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         listBox.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(listBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        pull = new PullToRefresh(this, list, dark);
+        pull.addView(listBox, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        pull.setOnRefresh(() -> {
+            if (busy) {
+                pull.setRefreshing(false);
+                toast("A check is already running.");
+            } else if (dragKey != null) {
+                pull.setRefreshing(false);
+            } else {
+                startCheck(null, false);
+            }
+        });
+        root.addView(pull, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
     }
 
@@ -418,8 +432,10 @@ public class MainActivity extends Activity {
         JSONArray t = v.optJSONArray("tabs");
         fillTabs(t == null ? new JSONArray() : t);
         int total = v.optInt("total");
-        if (total == 0 && !currentTab.isEmpty() && v.optInt("allTotal") > 0) {
-            empty.setText("No projects in " + currentTab + " yet.\n\nOpen a project and choose Move to tab, or add one while this tab is shown.");
+        if (total == 0 && v.optInt("allTotal") > 0) {
+            empty.setText(currentTab.isEmpty()
+                    ? "Nothing left in Main: every project is in one of your tabs.\n\nTap + to add one, or open a project and choose Move to tab \u2192 Main."
+                    : "No projects in " + currentTab + " yet.\n\nOpen a project and choose Move to tab, or add one while this tab is shown.");
             empty.setVisibility(View.VISIBLE);
         } else if (total == 0) {
             empty.setText("No projects yet.\n\nTap + to add one: paste a GitHub, GitLab, Codeberg, Gitea or Forgejo link "
@@ -433,7 +449,7 @@ public class MainActivity extends Activity {
             empty.setVisibility(View.GONE);
         }
         if (!busy) {
-            String summary = (currentTab.isEmpty() ? "" : currentTab + ": ") + total + (total == 1 ? " project" : " projects");
+            String summary = (tabs.length() <= 1 ? "" : (currentTab.isEmpty() ? "Main" : currentTab) + ": ") + total + (total == 1 ? " project" : " projects");
             if (list.size() != total) {
                 summary = list.size() + " of " + summary;
             }
@@ -535,7 +551,7 @@ public class MainActivity extends Activity {
         input.setHint("Games, Tools, Work\u2026");
         new AlertDialog.Builder(this)
                 .setTitle("New tab")
-                .setMessage("Each tab is checked for updates on its own. All always shows every project.")
+                .setMessage("Projects moved into a tab leave Main. Each tab is checked for updates on its own.")
                 .setView(padded(input))
                 .setPositiveButton("Add", (d, w) -> {
                     JSONObject r = Core.run("addTab", Core.args("name", input.getText().toString()));
@@ -560,11 +576,13 @@ public class MainActivity extends Activity {
     private void showTabMenu(String name) {
         if (name.isEmpty()) {
             new AlertDialog.Builder(this)
-                    .setTitle("All")
-                    .setItems(new String[] {"Check all projects", "New tab\u2026"}, (d, which) -> {
+                    .setTitle("Main")
+                    .setItems(new String[] {"Check this tab", "Check all projects (every tab)", "New tab\u2026"}, (d, which) -> {
                         if (which == 0) {
                             selectTab("");
-                            startCheck(null);
+                            startCheck(null, false);
+                        } else if (which == 1) {
+                            startCheck(null, true);
                         } else {
                             newTab(null);
                         }
@@ -579,7 +597,7 @@ public class MainActivity extends Activity {
                     switch (which) {
                         case 0:
                             selectTab(name);
-                            startCheck(null);
+                            startCheck(null, false);
                             break;
                         case 1: {
                             EditText input = new EditText(this);
@@ -603,7 +621,7 @@ public class MainActivity extends Activity {
                             refresh();
                             break;
                         default:
-                            confirm("Delete the tab " + name + "?", "Its projects stay in the list (under All); only the tab goes.", "Delete",
+                            confirm("Delete the tab " + name + "?", "Its projects go back to Main; only the tab goes.", "Delete",
                                     () -> show(Core.run("deleteTab", Core.args("name", name))));
                     }
                 })
@@ -642,7 +660,7 @@ public class MainActivity extends Activity {
         String now = r.optString("tab");
         List<String> labels = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        labels.add("No tab (only in All)");
+        labels.add("Main");
         names.add("");
         for (int i = 1; i < tabs.length(); i++) {
             String n = tabs.optJSONObject(i).optString("name");
@@ -796,7 +814,7 @@ public class MainActivity extends Activity {
                     if (name == null) {
                         newTab(key);
                     } else if (name.equalsIgnoreCase(from)) {
-                        toast(name.isEmpty() ? "It is already in no tab (only in All)." : "It is already in " + name + ".");
+                        toast("It is already in " + (name.isEmpty() ? "Main" : name) + ".");
                     } else {
                         show(Core.run("moveToTab", Core.args("name", name, "keys", key)));
                     }
@@ -1052,7 +1070,7 @@ public class MainActivity extends Activity {
                     cancel.set(true);
                     status.setText("Stopping…");
                 } else if (!busy) {
-                    startCheck(null);
+                    startCheck(null, false);
                 }
                 return true;
             case M_SEEN_ALL:
@@ -1106,14 +1124,20 @@ public class MainActivity extends Activity {
         refresh();
     }
 
-    private void startCheck(List<String> keys) {
+    /**
+     * Check {@code keys}; when null, the tab shown, or with {@code everything} every project in every
+     * tab. With no tabs of your own, Main holds everything, so checking it is a full check.
+     */
+    private void startCheck(List<String> keys, boolean everything) {
         if (busy || !Checker.running.compareAndSet(false, true)) {
             toast("A check is already running.");
+            pull.setRefreshing(false);
             return;
         }
         AtomicBoolean stop = new AtomicBoolean();
         cancel = stop;
-        String tab = currentTab; // null keys: check the tab shown (All = everything)
+        boolean all = keys == null && (everything || (currentTab.isEmpty() && tabs.length() <= 1));
+        String tab = all ? "" : currentTab;
         message = "";
         progress.setIndeterminate(false);
         progress.setProgress(0);
@@ -1121,11 +1145,12 @@ public class MainActivity extends Activity {
         bg.execute(() -> {
             Checker.Result r;
             try {
-                r = Checker.run(this, keys, keys == null ? tab : "", (done, total) -> ui.post(() -> {
+                r = Checker.run(this, keys, all ? null : (keys == null ? tab : ""), (done, total) -> ui.post(() -> {
                     if (!isDestroyed() && !stop.get()) {
                         progress.setMax(Math.max(total, 1));
                         progress.setProgress(done);
-                        status.setText("Checking " + (tab.isEmpty() || keys != null ? "" : tab + ": ") + (done + 1) + " of " + total + "…");
+                        String where = all || keys != null || tabs.length() <= 1 ? "" : (tab.isEmpty() ? "Main" : tab) + ": ";
+                        status.setText("Checking " + where + (done + 1) + " of " + total + "…");
                     }
                 }), stop);
             } finally {
@@ -1138,6 +1163,7 @@ public class MainActivity extends Activity {
                 }
                 cancel = null;
                 message = result.summary();
+                pull.setRefreshing(false);
                 setBusy(false, null);
                 refresh();
             });
@@ -1221,7 +1247,7 @@ public class MainActivity extends Activity {
             actions.add(() -> show(Core.run("markSeen", Core.args("keys", key))));
         }
         labels.add("Check this project now");
-        actions.add(() -> startCheck(Collections.singletonList(key)));
+        actions.add(() -> startCheck(Collections.singletonList(key), false));
         labels.add("Move to tab\u2026" + (r.optString("tab").isEmpty() ? "" : "  (" + r.optString("tab") + ")"));
         actions.add(() -> showMoveDialog(r));
         labels.add("Edit tags…");

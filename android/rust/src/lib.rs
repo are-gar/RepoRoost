@@ -263,7 +263,7 @@ fn open(args: &Value) -> Value {
 }
 
 /// The list as shown: the current tab's projects that match the search and the filter, plus the
-/// tab strip (All first) with counts.
+/// tab strip (Main first) with counts.
 fn view(args: &Value) -> Value {
     let g = lock();
     let st = match g.as_ref() {
@@ -277,7 +277,7 @@ fn view(args: &Value) -> Value {
     let rows: Vec<Value> = order.into_iter().filter(|&i| matches[i] && in_tab(&d.projects[i], tab)).map(|i| row(&d.projects[i], &d.settings.tag_colors)).collect();
     let tags: Vec<Value> = all_tags_with_updates(&d.projects).into_iter().map(|(t, n, u)| json!([t, n, u])).collect();
     let stats = tab_stats(&d.projects, &d.settings.tabs);
-    let mut tabs = vec![json!({ "name": "", "label": ALL_TAB, "color": -1, "rgb": ALL_TAB_COLOR, "count": stats[0].0, "updates": stats[0].1 })];
+    let mut tabs = vec![json!({ "name": "", "label": MAIN_TAB, "color": -1, "rgb": MAIN_TAB_COLOR, "count": stats[0].0, "updates": stats[0].1 })];
     for (t, (n, u)) in d.settings.tabs.iter().zip(stats.iter().skip(1)) {
         tabs.push(json!({ "name": t.name, "label": t.name, "color": t.color, "rgb": tab_rgb(t.color), "count": n, "updates": u }));
     }
@@ -388,16 +388,15 @@ fn add(env: &mut JNIEnv, args: &Value) -> Value {
     saved(st, msg)
 }
 
-/// Keys of every project, updates first then A-Z (the order a check goes through them).
-/// Keys of the projects in tab `tab` ("" = every project), updates first then A-Z (the order a
-/// check goes through them).
+/// Keys of the projects in tab `tab` ("" = Main), or of every project with `all`, updates first
+/// then A-Z (the order a check goes through them).
 fn check_keys(args: &Value) -> Value {
     let g = lock();
     match g.as_ref() {
         Some(st) => {
-            let tab = s(args, "tab");
+            let (tab, all) = (s(args, "tab"), b(args, "all"));
             let order = sort_order(&st.data.projects, "", true);
-            let keys: Vec<String> = order.into_iter().map(|i| &st.data.projects[i]).filter(|p| in_tab(p, tab)).map(project_key).collect();
+            let keys: Vec<String> = order.into_iter().map(|i| &st.data.projects[i]).filter(|p| all || in_tab(p, tab)).map(project_key).collect();
             json!({ "ok": true, "keys": keys })
         }
         None => not_open(),
@@ -462,7 +461,7 @@ fn tab_op(op: &str, args: &Value) -> Value {
             if d.settings.tab.eq_ignore_ascii_case(name) {
                 d.settings.tab.clear();
             }
-            format!("Tab {} deleted; its {} stay under All.", name, plural(n, "project"))
+            format!("Tab {} deleted; its {} went back to {}.", name, plural(n, "project"), MAIN_TAB)
         }
         "tabColor" => {
             set_tab_color(&mut d.settings.tabs, name, args.get("color").and_then(|v| v.as_u64()).unwrap_or(0) as usize);
@@ -475,7 +474,7 @@ fn tab_op(op: &str, args: &Value) -> Value {
         "moveToTab" => {
             let keys: Vec<String> = s(args, "keys").lines().filter(|k| !k.is_empty()).map(String::from).collect();
             let n = move_to_tab(&mut d.projects, &d.settings.tabs, &keys, name);
-            if name.is_empty() { format!("Moved {} out of its tab (only in All now).", plural(n, "project")) } else { format!("Moved {} to {}.", plural(n, "project"), name) }
+            format!("Moved {} to {}.", plural(n, "project"), if name.is_empty() { MAIN_TAB } else { name })
         }
         _ => return err(format!("Unknown operation: {}", op)),
     };

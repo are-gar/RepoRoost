@@ -1573,16 +1573,18 @@ impl App {
         });
     }
 
-    /// The Check for updates button: every project in All, else the projects of the current tab.
+    /// The Check for updates button: the projects of the current tab. With no tabs of your own
+    /// (everything is in Main) that is every project, which counts as a full check.
     fn check_updates(&self) {
         let tab = self.current_tab();
-        if tab.is_empty() {
+        if tab.is_empty() && self.data.borrow().settings.tabs.is_empty() {
             self.check_projects(None);
             return;
         }
         let keys = tab_keys(&self.data.borrow().projects, &tab);
         if keys.is_empty() {
-            self.set_status(&format!("The tab {} has no projects yet. Move some into it with right-click > Move to tab.", tab));
+            let name = if tab.is_empty() { MAIN_TAB } else { tab.as_str() };
+            self.set_status(&format!("The tab {} has no projects yet.", name));
             return;
         }
         self.check_projects(Some(keys));

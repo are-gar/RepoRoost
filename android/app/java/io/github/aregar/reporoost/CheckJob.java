@@ -48,7 +48,7 @@ public class CheckJob extends JobService {
         cancel.set(false);
         new Thread(() -> {
             try {
-                Checker.Result r = Checker.run(this, null, "", null, cancel);
+                Checker.Result r = Checker.run(this, null, null, null, cancel);
                 if (!r.newReleases.isEmpty()) {
                     notify(this, r);
                 }

@@ -1,8 +1,9 @@
 //! Tabs: named, coloured groups of projects. No Windows code here (unit-tested in tests.rs).
 //!
-//! The list always has a built-in "All" view (tab name "") that shows every project. The user's own
-//! tabs come after it; a project is in at most one of them (`Project::tab`, the tab's name) and
-//! can be moved between them. Checking for updates checks the projects of the current tab.
+//! The list always has a built-in "Main" tab (tab name "") holding every project that is not in one
+//! of the user's own tabs: new projects land there, and a project moved into another tab leaves it.
+//! The user's tabs come after it; a project is in at most one tab (`Project::tab`, the tab's name;
+//! None = Main) and can be moved between them. Checking for updates checks the current tab.
 //!
 //! Tabs are referred to by name (any case), like tags, so an exported file can be merged into
 //! another list: tabs with the same name become one.
@@ -12,8 +13,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub const MAX_TABS: usize = 20;
-/// The built-in tab that shows every project.
-pub const ALL_TAB: &str = "All";
+/// The built-in tab: the projects that are in none of the user's tabs.
+pub const MAIN_TAB: &str = "Main";
+/// The name the built-in tab had before 1.2.0; still reserved, so a file saved now cannot give an
+/// older version a tab it would drop (taking its projects out of it).
+const OLD_MAIN_TAB: &str = "All";
 
 /// Fill colours of tabs (0xRRGGBB) by palette slot, in the order of TAG_COLOR_NAMES. Tabs are
 /// filled with their colour and carry white text, so these are deeper shades than the tag pills:
@@ -32,8 +36,8 @@ pub const TAB_COLORS: [u32; 12] = [
     0x3F4AA8, // indigo
     0x6D4426, // brown
 ];
-/// Fill colour of the built-in "All" tab (slate; white text too).
-pub const ALL_TAB_COLOR: u32 = 0x4A5568;
+/// Fill colour of the built-in "Main" tab (slate; white text too).
+pub const MAIN_TAB_COLOR: u32 = 0x4A5568;
 
 /// Fill colour (0xRRGGBB) of a tab with palette slot `slot`.
 pub fn tab_rgb(slot: usize) -> u32 {
@@ -47,11 +51,11 @@ pub struct Tab {
     pub color: usize,
 }
 
-/// A tab name as stored: like a tag (one line, no commas, at most MAX_TAG_LEN characters). "All" is
-/// reserved for the built-in tab. "" if nothing usable is left.
+/// A tab name as stored: like a tag (one line, no commas, at most MAX_TAG_LEN characters). "Main"
+/// (and the old "All") are reserved for the built-in tab. "" if nothing usable is left.
 pub fn clean_tab_name(s: &str) -> String {
     let n = clean_tag(s);
-    if n.eq_ignore_ascii_case(ALL_TAB) { String::new() } else { n }
+    if n.eq_ignore_ascii_case(MAIN_TAB) || n.eq_ignore_ascii_case(OLD_MAIN_TAB) { String::new() } else { n }
 }
 
 /// Index of the tab with this name (any case).
@@ -86,17 +90,20 @@ pub fn normalize_tabs(raw: Option<&Value>) -> Vec<Tab> {
     out
 }
 
-/// Is project `p` shown in tab `tab` ("" = All)?
+/// Is project `p` shown in tab `tab` ("" = Main: the projects in none of the user's tabs)?
 pub fn in_tab(p: &Project, tab: &str) -> bool {
-    tab.is_empty() || p.tab.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(tab))
+    match p.tab.as_deref() {
+        None => tab.is_empty(),
+        Some(t) => t.eq_ignore_ascii_case(tab),
+    }
 }
 
-/// Keys of the projects in tab `tab` ("" = every project).
+/// Keys of the projects in tab `tab` ("" = Main).
 pub fn tab_keys(projects: &[Project], tab: &str) -> Vec<String> {
     projects.iter().filter(|p| in_tab(p, tab)).map(project_key).collect()
 }
 
-/// (projects, updates) for "All" first, then for each tab in order.
+/// (projects, updates) for "Main" first, then for each tab in order.
 pub fn tab_stats(projects: &[Project], tabs: &[Tab]) -> Vec<(usize, usize)> {
     std::iter::once("").chain(tabs.iter().map(|t| t.name.as_str()))
         .map(|name| {
@@ -113,11 +120,15 @@ pub fn tab_stats(projects: &[Project], tabs: &[Tab]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn reserved_msg() -> String {
+    format!("Type a name for the tab (\"{}\" is taken by the built-in tab).", MAIN_TAB)
+}
+
 /// Add a tab. Ok(its cleaned name) or Err(why not).
 pub fn add_tab(tabs: &mut Vec<Tab>, name: &str) -> Result<String, String> {
     let name = clean_tab_name(name);
     if name.is_empty() {
-        return Err(format!("Type a name for the tab (\"{}\" is taken by the built-in tab).", ALL_TAB));
+        return Err(reserved_msg());
     }
     if find_tab(tabs, &name).is_some() {
         return Err(format!("There is already a tab called \"{}\".", name));
@@ -135,7 +146,7 @@ pub fn rename_tab(tabs: &mut [Tab], projects: &mut [Project], old: &str, new: &s
     let i = find_tab(tabs, old).ok_or_else(|| "That tab no longer exists.".to_string())?;
     let new = clean_tab_name(new);
     if new.is_empty() {
-        return Err(format!("Type a name for the tab (\"{}\" is taken by the built-in tab).", ALL_TAB));
+        return Err(reserved_msg());
     }
     if find_tab(tabs, &new).is_some_and(|j| j != i) {
         return Err(format!("There is already a tab called \"{}\".", new));
@@ -150,7 +161,7 @@ pub fn rename_tab(tabs: &mut [Tab], projects: &mut [Project], old: &str, new: &s
     Ok(new)
 }
 
-/// Delete a tab. Its projects are not deleted: they leave the tab (and stay in All). Returns how
+/// Delete a tab. Its projects are not deleted: they go back to Main. Returns how
 /// many projects were in it.
 pub fn delete_tab(tabs: &mut Vec<Tab>, projects: &mut [Project], name: &str) -> usize {
     let Some(i) = find_tab(tabs, name) else { return 0 };
@@ -182,7 +193,7 @@ pub fn shift_tab(tabs: &mut [Tab], name: &str, delta: isize) -> bool {
     true
 }
 
-/// Put the projects with these keys in tab `tab` ("" = no tab: only in All). Returns how many moved.
+/// Put the projects with these keys in tab `tab` ("" = Main). Returns how many moved.
 pub fn move_to_tab(projects: &mut [Project], tabs: &[Tab], keys: &[String], tab: &str) -> usize {
     let target = if tab.is_empty() {
         None

@@ -60,7 +60,7 @@ Renaming or deleting a tag in *every* project lives in its own window, so a slip
 <p align="center"><img src="docs/screenshots/tag-settings.png" width="460" alt="The Tag settings window: every tag with its project count, and buttons Rename for all projects and Delete from all projects"></p>
 
 ### 🐣 Tabs
-Group projects into your own tabs (Games, Tools, Work...) with a colour each. **All** always shows every project; each of your tabs shows only the projects moved into it (right-click > *Move to tab*). *Check for updates* checks just the tab you're on, and each tab shows how many updates it has. Right-click a tab to check it, rename it, recolour it, move it or delete it (its projects stay under All). Projects added while a tab is shown go into that tab.
+Group projects into your own tabs (Games, Tools, Work...) with a colour each. New projects land in the built-in **Main** tab; move one into a tab of yours (right-click > *Move to tab*) and it leaves Main, so every project is in exactly one tab. *Check for updates* checks just the tab you're on (right-click Main > *Check all projects* checks every tab), and each tab shows how many updates it has. Right-click a tab to check it, rename it, recolour it, move it or delete it (its projects go back to Main). Projects added while a tab is shown go into that tab.
 
 <p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab: Check this tab, Rename, Color, Move left, Move right, Delete tab, New tab"></p>
 
@@ -97,7 +97,7 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 - **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star hand-added projects...* stars the GitHub projects you added by hand before, after asking. A note under the setting says what each mode does and which token it needs. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
 
 **Checking for updates**
-- *Check for updates* looks at every project in the tab you're on (on *All*: every project). A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
+- *Check for updates* looks at every project in the tab you're on (right-click Main > *Check all projects* for every tab; the check on launch does them all too). On Android, pull the list down to check the tab shown. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
 - While it runs, the bottom bar shows a progress bar and what's happening (`Checking 124 of 515 (23%) · owner/repo · 3 updates so far`), the taskbar button fills up, and rows not reached yet read *Checking...*. **Stop** ends it early; projects already checked keep their results. *Sync stars* shows the pages read so far and can be stopped too (nothing changes then).
 - *Mark as seen* clears the highlight once you've dealt with it.
 - Right-click > *Check selected* re-checks just the rows you picked.
@@ -180,7 +180,7 @@ Or by hand: `cargo test -p reporoost-core` runs the tests, `cargo build --releas
 
 `build-android.bat` builds `dist\RepoRoost-Android-<version>.apk`, an installable app for Android 8.0 and newer. It needs Rust, a JDK 17+ and the Android SDK with build-tools, `platforms;android-34` and an NDK (no Gradle or Android Studio). The Android app uses the same core (`core/`) through a small JNI bridge (`android/rust`); its screens are in `android/app`. Its version is its own, in `android/rust/Cargo.toml`.
 
-On a phone, dropping a dragged project between two others rearranges the list (it switches to *Sort by > My order*); dropping it on *All* takes it out of its tab, and on *+* puts it in a new tab.
+On a phone, dropping a dragged project between two others rearranges the list (it switches to *Sort by > My order*); dropping it on *Main* takes it out of its tab, and on *+* puts it in a new tab. Pull the list down (at its top) to check the tab shown for updates.
 
 The first build creates a signing key in `android\signing\`. **Keep a backup of that folder**: phones that have the app installed only accept updates signed with the same key. It is never committed.
 

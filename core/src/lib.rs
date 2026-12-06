@@ -150,7 +150,7 @@ pub struct Project {
     /// tag suggestions. Only written when there are some.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
-    /// The user's tab this project is in (a tab name, see tabs.rs); None = no tab, only in "All".
+    /// The user's tab this project is in (a tab name, see tabs.rs); None = the built-in "Main" tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
     /// Fields this version does not know (written by a newer version), kept as they were so that
@@ -285,10 +285,10 @@ pub struct Settings {
     /// Pairs of projects marked "Not duplicates" ("key1|key2", keys sorted); see dupes.rs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dup_ignored: Vec<String>,
-    /// The user's tabs, in order (see tabs.rs). The built-in "All" tab is not stored.
+    /// The user's tabs, in order (see tabs.rs). The built-in "Main" tab is not stored.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<Tab>,
-    /// The tab shown, remembered between starts ("" = All).
+    /// The tab shown, remembered between starts ("" = Main).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tab: String,
     /// Settings this version does not know, kept as they were.
