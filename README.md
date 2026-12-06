@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" width="180" alt="RepoRoost icon: a round white hen holding a tag">
+  <img src="docs/icon.png" width="180" alt="RepoRoost icon: a low-poly white rooster in black glasses, with a speech bubble holding a bell">
 </p>
 
 <h1 align="center">🐔 RepoRoost 🐔</h1>
@@ -16,7 +16,7 @@ Keep an eye on new releases without visiting each page. Paste a repository link,
 
 RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarno-code/github-release-tracker-rs)** by santosasarno-code, a native Windows app written in Rust. All credit for the original app goes to them. RepoRoost builds on it with features for organising a large list.
 
-![RepoRoost's main window in light mode: the Main tab, then Games and Self-hosted, above a list of projects with coloured tag pills; three rows with a new release are highlighted green](docs/screenshots/main.png)
+![RepoRoost's main window in light mode: a navy sidebar with New releases, the tabs Main, Games and Self-hosted and the tags; the Main tab's projects in the middle, three rows with a new release tinted sky blue with a marigold stripe and the new version in a magenta badge; on the right, obs-studio's details with its release notes](docs/screenshots/main.png)
 
 <sub>Screenshots use a demo list of well-known open-source projects.</sub>
 
@@ -24,25 +24,26 @@ RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarn
 
 The same list on your phone, using the same core as the Windows app.
 
-- **Tabs** as a scrollable row of coloured pills. Tap one to show it, swipe the list sideways for the next, long-press for its menu.
+- **Tabs** on the navy band under the top bar, led by **New releases** (every project with an update, from every tab). Tap one to show it, swipe the list sideways for the next, long-press for its menu.
+- **Tap a project** for its details sheet: the new release, *Mark as seen*, the release page and repository, the release notes, its tags, and the rest of its actions.
 - **Tap and hold a project to drag it.** A line shows where it will land; drop it on a tab to move it there.
 - **Background checks** (hourly to daily) with a notification for new releases.
-- **Release notes** of the current release, from the project's menu.
+- **Release notes** of the current release, in the details sheet (read on request without a token).
 - **Share a link** from your browser to add a project.
 - **Light, Dark and Black (OLED)** themes, or follow the system.
 - *Import* a list exported from Windows (or *Export* one back), with tags, colours, rules and tabs. Merge or Replace.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: the tab row (Main, Games, Self-hosted) above projects with update highlights and tag pills"></td>
-    <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging ComfyUI: a small name pill follows the finger and a blue line shows where it will land"></td>
-    <td><img src="docs/screenshots/android-menu.png" width="200" alt="The menu of obs-studio: open the release page or repository, mark as seen, check now, move to tab, edit tags, rename, favorite, remove"></td>
+    <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: a navy top bar with New releases, Main, Games and Self-hosted; projects with initials avatars, three with a new release tinted sky blue with a marigold stripe and the new version in a magenta badge"></td>
+    <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging ComfyUI: a small name pill follows the finger and a magenta line shows where it will land"></td>
+    <td><img src="docs/screenshots/android-menu.png" width="200" alt="The details sheet of obs-studio: New release 32.1.2 to 33.0.3, Mark as seen, Release and Repo buttons, the release notes, its tags, and Tags, Move to tab, Rename and Favorite"></td>
     <td><img src="docs/screenshots/android-black.png" width="200" alt="The Black (OLED) theme on the Games tab"></td>
   </tr>
   <tr>
     <td align="center"><sub>Tabs and updates</sub></td>
     <td align="center"><sub>Drag to rearrange</sub></td>
-    <td align="center"><sub>Project menu</sub></td>
+    <td align="center"><sub>Details sheet</sub></td>
     <td align="center"><sub>Black (OLED) theme</sub></td>
   </tr>
 </table>
@@ -109,14 +110,19 @@ Settings > **Check every project for updates while running** (every hour up to o
 
 ## 🐔 Everyday use
 
+**The window**
+- On the left, the **sidebar**: *New releases* (every project with an update, from every tab), your tabs with their update counts, your tags (click one to show only that tag, again to show all), when the list was last checked, and *Sync stars*, *Import*, *Export*, *Settings* and the dark / light switch.
+- In the middle, the tab's projects. Rows with a new release are tinted and get a marigold stripe; the new version is shown in a magenta badge.
+- On the right, the **details panel** for the selected project: its description, the new release, *Mark as seen*, *Release page*, *Repository*, the release notes, its tags, *Edit tags* and *Remove*. Notes are read as you select a project when a token is set, or with *Load release notes* without one. When the window is too narrow for the panel it steps aside and the list gets the room (Source and Last checked are only listed then; the panel shows them otherwise).
+
 **Adding projects**
-- Paste a GitHub URL or `owner/repo` into the top box and press Enter.
+- Paste a GitHub URL or `owner/repo` into the *Add a project* box at the top and press Enter.
 - Links from GitLab (including your own server, groups and subgroups), Codeberg, Gitea and Forgejo work the same way. Only public repositories with official releases can be added; a project with only tags is turned away.
 - *Sync stars* (set the account in Settings) adds a whole starred list at once.
 - **GitHub stars: Two-way sync** (Settings > *GitHub stars*): adding a GitHub project also stars it on your account, and removing one unstars it (the Remove question says so first). *Star hand-added projects...* stars the GitHub projects you added by hand before, after asking. A note under the setting says what each mode does and which token it needs. Needs a token with **Starring: Read and write**. Projects on other hosts are never touched, and *Merge duplicates* never unstars. The default, *Read only*, leaves your stars alone.
 
 **Checking for updates**
-- *Check for updates* looks at every project in the tab you're on (right-click Main > *Check all projects* for every tab; the check on launch does them all too). On Android, pull the list down to check the tab shown. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (green by default; Settings has eight other colours).
+- *Check for updates* looks at every project in the tab you're on (right-click Main > *Check all projects* for every tab; the check on launch does them all too). On Android, pull the list down to check the tab shown. A project with a newer release shows `Update available: v1.0 -> v1.1` and its row is highlighted (sky blue with a marigold stripe by default; Settings has nine other colours).
 - While it runs, the bottom bar shows a progress bar and what's happening (`Checking 124 of 515 (23%) · owner/repo · 3 updates so far`), the taskbar button fills up, and rows not reached yet read *Checking...*. **Stop** ends it early; projects already checked keep their results. *Sync stars* shows the pages read so far and can be stopped too (nothing changes then).
 - *Mark as seen* clears the highlight once you've dealt with it.
 - Right-click > *Check selected* re-checks just the rows you picked.
@@ -142,9 +148,9 @@ Settings > **Check every project for updates while running** (every hour up to o
 - **Renamed repositories**: when GitHub redirects a renamed or moved repository, the next check moves the project to its new address (unless that address is already in the list, in which case the two show up as duplicates).
 
 **Everything else**
-- Double-click a row (or *Open release page*) to open the release in your browser.
+- Double-click a row (or *Release page* in the details panel) to open the release in your browser.
 - *Import / Export* saves or loads the list as `.json`, merging or replacing. Tags, tag colours, auto-tag rules and tabs travel with it; the token never does. The same file moves a list between Windows and Android.
-- The moon / sun button at the bottom right switches dark and light mode (it starts with your Windows theme).
+- *Dark mode* / *Light mode* at the bottom of the sidebar switches the theme (it starts with your Windows theme).
 - The window remembers its size, position, monitor and maximized state. Columns scale with the window; drag a header border to change their proportions. Sharp at any display scale.
 
 The app only reads release information. It never downloads or installs anything.
@@ -153,17 +159,17 @@ The app only reads release information. It never downloads or installs anything.
 
 | To... | Do this |
 |---|---|
-| Add the project in the top box | **Enter** or *Add project* |
+| Add the project in the *Add a project* box | **Enter** or *Add project* |
 | Go to the filter box / clear it | **Ctrl+F** / **Esc** (or *Clear*) |
 | Pick a suggested tag | Click it, or **Up / Down** then **Enter** |
-| Filter by a tag | Click its pill (*+2 more* lists the hidden ones) |
+| Filter by a tag | Click its pill in the list or its chip in the sidebar (*+2 more* lists the hidden ones) |
 | Select one / toggle one / a range | Click / **Ctrl+click** / **Shift+click** or **Shift+Up / Down** |
 | Select everything listed | **Ctrl+A** |
 | Jump to the top / bottom | **Home** / **End** |
 | Rename the selected project | **F2** (**Enter** saves, **Esc** cancels) |
 | Edit tags of the selection | **Ctrl+T** |
 | Next / previous tab | **Ctrl+Tab** / **Ctrl+Shift+Tab** |
-| Tab menu (check, rename, colour, tab rule, move, delete) | Right-click a tab |
+| Tab menu (check, rename, colour, tab rule, move, delete) | Right-click a tab in the sidebar |
 | Open the release page | Double-click any column except Project and Tags |
 | Remove the selection | **Delete** (asks first) |
 | Row menu | Right-click a row (it gets selected if it wasn't) |
@@ -218,7 +224,7 @@ The first build creates a signing key in `android\signing\`. **Keep a backup of 
 | `core/src/check.rs` | The check engine: GraphQL batches, parallel workers, resuming after the rate limit, schedule times |
 | `core/src/cache.rs`, `core/src/notes.rs` | The ETag cache (conditional requests); release notes as plain text |
 | `core/src/tests.rs` | Unit tests for all of the above |
-| `src/ui.rs`, `src/ui/*.rs`, `src/dialogs.rs` | The Win32 windows: `jobs.rs` checks and star sync, `tray.rs` the notification-area icon and schedule, `tabs.rs` the tab strip, `tags.rs` tag pills, `draw.rs` owner-drawn parts, `files.rs` import / export |
+| `src/ui.rs`, `src/ui/*.rs`, `src/dialogs.rs` | The Win32 windows: `jobs.rs` checks and star sync, `tray.rs` the notification-area icon and schedule, `side.rs` the sidebar, header and details panel, `tabs.rs` tabs, `tags.rs` tag pills, `draw.rs` owner-drawn parts, `files.rs` import / export |
 | `src/http.rs`, `src/winutil.rs` | HTTPS through WinHTTP; Windows helpers including token encryption |
 | `android/rust`, `android/app`, `android/build.ps1` | The Android app: JNI bridge to the core, Java screens, APK build script |
 | `app.rc`, `app.manifest`, `icon.ico`, `build.rs` | Icon, version info and manifest |

@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.4.0] - 2026-12-06
+
+### New look (Windows)
+- **Sidebar** in deep navy: *New releases* (every project with an update, from every tab, with the total), the tabs as rows with their update counts (right-click one for its menu, as before), the tags as chips (click to filter), the last check and API calls left, and *Sync stars*, *Import*, *Export*, *Settings* and the theme switch. The toolbar and the tab strip are gone.
+- **Header** above the list: the tab's name, how many projects it holds and how many have a new release, the *Add a project* box and *Check for updates*.
+- **Details panel** on the right for the selected project: avatar, description, the new release (old -> new), *Mark as seen*, *Release page*, *Repository*, the release notes (read on selection with a token, or with *Load release notes*), tags, last check, favourite, *Edit tags* and *Remove*. It steps aside when the window is too narrow; Source and Last checked are only listed as columns then.
+- **List**: an avatar with each project's initials, the new version in a magenta badge, rows with an update tinted sky blue with a marigold stripe, the selected row outlined. Colours: deep navy, marigold and magenta, in light and dark mode.
+- The update highlight has a new default, **Sky** (Settings still offers the others; Green is now a choice of its own). Android gets Sky as its default too.
+
+### New icon
+- RepoRoost has a new icon: a low-poly white rooster in black glasses on sunflower yellow, with a speech bubble holding a bell. It replaces the hen in the exe, the window, the notification area and `docs/icon.png`.
+
+## [Android 1.3.0] - 2026-12-06
+
+### New look (Android)
+- The same colours as Windows: a deep navy top bar and tab band, marigold for the tab shown and the update counts, magenta for new versions, in Light, Dark and Black (OLED).
+- **New releases** leads the tab row: every project with an update, from every tab (each row says which tab it is in).
+- Rows get an initials avatar, the release as *old -> new* with the new version in a badge, and the Sky highlight with a marigold stripe.
+- **Tap a project** for a details sheet from the bottom (instead of the old menu): description, new release, *Mark as seen* (or *Check now*), *Release*, *Repo*, the release notes (read at once with a token, else with *Load release notes*), its tags, and *Tags*, *Move to tab*, *Rename*, *Favorite*, *Check now* and *Remove*. Swipe it down or tap outside to close it. Long-press still drags.
+- Drag-and-drop and pull-to-refresh use the new colours too.
+
+### New icon
+- The rooster as an adaptive launcher icon (yellow background, rooster foreground), so it fits any launcher shape.
+- The default update highlight is now **Sky** (Green is still in Settings).
+
 ## [1.3.0] - 2026-12-06
 
 ### Faster checks, lighter on the rate limit

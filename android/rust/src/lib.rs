@@ -281,6 +281,12 @@ fn row(p: &Project, colors: &std::collections::BTreeMap<String, usize>) -> Value
         "releaseUrl": release_page(p),
         "repoUrl": repo_page(p),
         "tab": p.tab.clone().unwrap_or_default(),
+        // the badge: the new release's tag, and the one seen before it (when known and different)
+        "latestTag": p.latest.as_ref().map(|l| if l.tag.is_empty() { l.name.clone() } else { l.tag.clone() }).unwrap_or_default(),
+        "seenTag": match (&p.seen_tag, &p.latest) {
+            (Some(s), Some(l)) if has_update(p) && !s.is_empty() && *s != l.tag => s.clone(),
+            _ => String::new(),
+        },
     })
 }
 
@@ -338,9 +344,12 @@ fn view(args: &Value) -> Value {
     let tab = d.settings.tab.as_str();
     let order = sort_order(&d.projects, &d.settings.sort_col, d.settings.sort_asc);
     let (query, filter) = (s(args, "query"), s(args, "filter"));
+    // "New releases": every project with an update, from every tab
+    let all_new = args.get("allNew").and_then(|v| v.as_bool()).unwrap_or(false);
+    let filter = if all_new { "update" } else { filter };
     let matches = filter_matches_with(&d.projects, query, filter, false, &d.settings.dup_ignored);
     // "Search all tabs": a search or filter looks in every tab
-    let wide = d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all"));
+    let wide = all_new || (d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all")));
     let rows: Vec<Value> = order
         .into_iter()
         .filter(|&i| matches[i] && listed_in(&d.projects[i], tab, wide, true))
@@ -371,6 +380,8 @@ fn view(args: &Value) -> Value {
         "readOnly": st.read_only,
         "wide": wide,
         "waiting": d.settings.resume_keys.len(),
+        "allUpdates": d.projects.iter().filter(|p| has_update(p)).count(),
+        "hasToken": !d.settings.token.trim().is_empty(),
     })
 }
 

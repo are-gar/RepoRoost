@@ -31,8 +31,8 @@ final class DragViews {
         NameShadow(View row, String title, boolean dark) {
             super(row);
             text = title.length() > 32 ? title.substring(0, 31) + "…" : title;
-            fill.setColor(dark ? 0xf04da3ff : 0xf02f6fbf);
-            ink.setColor(0xffffffff);
+            fill.setColor(dark ? 0xf0ffb627 : 0xf00f1a33); // marigold in dark mode, navy in light
+            ink.setColor(dark ? 0xff1b1b1f : 0xffffffff);
             ink.setTextSize(dp(row, 15));
             ink.setTypeface(Typeface.DEFAULT_BOLD);
             pad = dp(row, 16);
@@ -64,7 +64,7 @@ final class DragViews {
         DropLine(boolean bottom, boolean dark, int thickness) {
             this.bottom = bottom;
             this.thickness = thickness;
-            paint.setColor(dark ? 0xff4da3ff : 0xff2f6fbf);
+            paint.setColor(dark ? 0xffffb627 : 0xffc2185b); // where it lands: marigold / magenta
         }
 
         @Override

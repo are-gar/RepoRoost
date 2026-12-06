@@ -1064,11 +1064,13 @@ mod tag_tests {
     #[test]
     fn update_highlight_setting() {
         assert_eq!(update_color_index(""), 0);
-        assert_eq!(UPDATE_COLOR_NAMES[0], "Green"); // the default
-        assert_eq!(update_color_index("Yellow"), 1);
-        assert_eq!(update_color_index(" BLUE "), 2);
+        assert_eq!(UPDATE_COLOR_NAMES[0], "Sky"); // the default
+        assert_eq!(update_color_index("Green"), 1);
+        assert_eq!(update_color_index("Yellow"), 2);
+        assert_eq!(update_color_index(" BLUE "), 3);
         assert_eq!(update_color_index("nonsense"), 0);
-        assert_eq!(clean_update_color("Green"), "");
+        assert_eq!(clean_update_color("Sky"), "");
+        assert_eq!(clean_update_color("Green"), "green");
         assert_eq!(clean_update_color("Purple"), "purple");
         assert_eq!(clean_update_color("???"), "");
         for n in UPDATE_COLOR_NAMES {

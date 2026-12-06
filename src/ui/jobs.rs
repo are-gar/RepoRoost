@@ -329,6 +329,10 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                 }
                 return;
             }
+            Job::PanelNotes { key, id, result } => {
+                self.panel_notes_done(key, id, result);
+                return;
+            }
             job => self.on_result(job),
         }
     }
@@ -458,7 +462,7 @@ Remove them from the list? (Projects you added yourself are never removed.)",
                     self.run_star_job(targets, true);
                 }
             }
-            Job::Notes { .. } => {}
+            Job::Notes { .. } | Job::PanelNotes { .. } => {}
             Job::Checked { results, rate, reset, limit, unchecked, full, stopped, batched, batches, cached } => {
                 let auto = self.auto_check.replace(false);
                 if full {

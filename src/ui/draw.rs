@@ -31,7 +31,7 @@ impl App {
             Prog::Part(done, total) => {
                 let fill = if total == 0 { width } else { (width as i64 * done.min(total) as i64 / total as i64) as i32 };
                 if fill > 0 {
-                    pill(r.left, r.left + fill.max(e), p.sel_bg);
+                    pill(r.left, r.left + fill.max(e), p.accent);
                 }
             }
             Prog::Busy => {
@@ -39,7 +39,7 @@ impl App {
                 let seg = (width / 3).max(e);
                 let span = width + seg;
                 let x = (self.anim.get() as i64 * span as i64 / 40 % span as i64) as i32 - seg;
-                pill((r.left + x).max(r.left), (r.left + x + seg).min(r.right), p.sel_bg);
+                pill((r.left + x).max(r.left), (r.left + x + seg).min(r.right), p.accent);
             }
             Prog::Off => {}
         }
@@ -88,8 +88,12 @@ impl App {
         let rc = dis.rcItem;
         let flat = id == ID_THEME; // icon only, no box
         let red = id == ID_STOP && !disabled && (self.stop_hot.get() || pressed);
-        // corners first get the window background, then the rounded box (Windows 11 look)
-        let back = CreateSolidBrush(p.bg);
+        // filled buttons: Check for updates, and Mark as seen while there is something to mark
+        let primary = !disabled && (id == ID_CHECK || id == ID_SEEN);
+        // the buttons in the details panel sit on the panel's colour
+        let on_panel = [ID_SEEN, ID_OPEN, ID_REPO, ID_EDITTAGS, ID_REMOVE, ID_PNOTES].contains(&id);
+        // corners first get the background behind the button, then the rounded box (Windows 11 look)
+        let back = CreateSolidBrush(if on_panel { p.field } else { p.bg });
         FillRect(hdc, &rc, back);
         DeleteObject(back as HGDIOBJ);
         if flat {
@@ -114,9 +118,13 @@ impl App {
             SelectObject(hdc, op);
             DeleteObject(fill as HGDIOBJ);
             DeleteObject(pen as HGDIOBJ);
+        } else if primary {
+            let color = if pressed { side::mix(p.primary, 0, 0.2) } else { p.primary };
+            let pen_c = if dis.itemState & ODS_FOCUS != 0 { p.accent } else { color };
+            self.fill_round(hdc, rc, self.s(8), color, Some(pen_c));
         } else {
             let fill = CreateSolidBrush(if pressed { p.btn_active } else { p.btn_bg });
-            let pen = CreatePen(PS_SOLID, 1, if dis.itemState & ODS_FOCUS != 0 { p.sel_bg } else { p.border });
+            let pen = CreatePen(PS_SOLID, 1, if dis.itemState & ODS_FOCUS != 0 { p.sel_line } else { p.border });
             let (ob, op) = (SelectObject(hdc, fill as HGDIOBJ), SelectObject(hdc, pen as HGDIOBJ));
             let e = self.s(8);
             RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, e, e);
@@ -126,18 +134,23 @@ impl App {
             DeleteObject(pen as HGDIOBJ);
         }
         SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, if disabled { p.none_fg } else if red { hex(0xffffff) } else { p.fg });
+        SetTextColor(hdc, if disabled { p.none_fg } else if red { hex(0xffffff) } else if primary { p.primary_fg } else if id == ID_REMOVE { p.error_fg } else { p.fg });
         let f = self.fonts.get();
-        let icon_w = self.s(16);
-        let gap = if text.is_empty() { 0 } else { self.s(6) };
         let old = SelectObject(hdc, f.ui as HGDIOBJ);
         let tw = if text.is_empty() { 0 } else { self.text_width(hdc, text) };
+        // a narrow button (the details panel's) drops its icon rather than cut its text
+        let room = (rc.right - rc.left) - self.s(16);
+        let with_icon = text.is_empty() || tw + self.s(22) <= room;
+        let icon_w = if with_icon { self.s(16) } else { 0 };
+        let gap = if text.is_empty() || !with_icon { 0 } else { self.s(6) };
         let total = icon_w + gap + tw;
         let x0 = rc.left + ((rc.right - rc.left) - total) / 2;
         let mut ir = RECT { left: x0, top: rc.top, right: x0 + icon_w, bottom: rc.bottom };
-        SelectObject(hdc, f.icon as HGDIOBJ);
-        let g = [glyph, 0u16];
-        DrawTextW(hdc, g.as_ptr(), 1, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if with_icon {
+            SelectObject(hdc, f.icon as HGDIOBJ);
+            let g = [glyph, 0u16];
+            DrawTextW(hdc, g.as_ptr(), 1, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
         if !text.is_empty() {
             SelectObject(hdc, f.ui as HGDIOBJ);
             let mut tr = RECT { left: x0 + icon_w + gap, top: rc.top, right: rc.right, bottom: rc.bottom };
@@ -267,15 +280,48 @@ impl App {
                 let br = CreateSolidBrush(bg);
                 FillRect(hdc, &RECT { left: 0, top: ir.top, right: cr.right, bottom: ir.bottom }, br);
                 DeleteObject(br as HGDIOBJ);
+                let selected = SendMessageW(c.list, LVM_GETITEMSTATE, row, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
+                let (name, update, new_tag) = {
+                    let (data, view) = (self.data.borrow(), self.view.borrow());
+                    match view.get(row).and_then(|&i| data.projects.get(i)) {
+                        Some(pr) => (display_name(pr), has_update(pr), pr.latest.as_ref().map(|l| l.tag.clone()).unwrap_or_default()),
+                        None => (String::new(), false, String::new()),
+                    }
+                };
+                // a marigold stripe on the left edge of every row with an update
+                if update {
+                    self.fill_rect(hdc, RECT { left: 0, top: ir.top, right: self.s(4), bottom: ir.bottom }, p.accent);
+                }
                 let old = SelectObject(hdc, self.fonts.get().ui as HGDIOBJ);
                 SetBkMode(hdc, TRANSPARENT as i32);
                 SetTextColor(hdc, fg);
-                let pad = self.s(6);
+                let pad = self.s(8);
                 let mut x = -GetScrollPos(c.list, SB_HORZ);
                 for col in 0..COLS.len() {
                     let wd = SendMessageW(c.list, LVM_GETCOLUMNWIDTH, col, 0) as i32;
                     if x + wd > 0 && x < cr.right && COLS[col].0 == "tags" {
-                        self.draw_tag_chips(hdc, RECT { left: x + pad, top: ir.top, right: x + wd - pad, bottom: ir.bottom - 1 }, row, fg, bg, bg == p.sel_bg);
+                        self.draw_tag_chips(hdc, RECT { left: x + pad, top: ir.top, right: x + wd - pad, bottom: ir.bottom - 1 }, row, fg, bg, selected);
+                    } else if x + wd > 0 && x < cr.right && col == 0 {
+                        // the project: avatar with its initials, then the name
+                        let av = self.s(22);
+                        let ay = ir.top + ((ir.bottom - ir.top) - av) / 2;
+                        let ax = x + pad + if update { self.s(2) } else { 0 };
+                        self.draw_avatar(hdc, RECT { left: ax, top: ay, right: ax + av, bottom: ay + av }, &name, self.fonts.get().small);
+                        let t = w(&self.cell_text(row, col));
+                        SelectObject(hdc, self.fonts.get().ui as HGDIOBJ);
+                        SetTextColor(hdc, fg);
+                        let mut tr = RECT { left: ax + av + self.s(8), top: ir.top, right: x + wd - pad, bottom: ir.bottom };
+                        DrawTextW(hdc, t.as_ptr(), -1, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    } else if x + wd > 0 && x < cr.right && COLS[col].0 == "release" && update && !new_tag.is_empty() {
+                        // the new version as a magenta badge
+                        let ph = self.s(20);
+                        let py = ir.top + ((ir.bottom - ir.top) - ph) / 2;
+                        let sv = SaveDC(hdc);
+                        IntersectClipRect(hdc, x + pad, ir.top, x + wd - pad, ir.bottom);
+                        self.draw_pill(hdc, x + pad, py, py + ph, &new_tag, self.fonts.get().bold, p.badge, p.badge_fg);
+                        RestoreDC(hdc, sv);
+                        SelectObject(hdc, self.fonts.get().ui as HGDIOBJ);
+                        SetTextColor(hdc, fg);
                     } else if x + wd > 0 && x < cr.right {
                         let t = w(&self.cell_text(row, col));
                         let mut tr = RECT { left: x + pad, top: ir.top, right: x + wd - pad, bottom: ir.bottom };
@@ -284,6 +330,18 @@ impl App {
                     x += wd;
                 }
                 SelectObject(hdc, old);
+                // the selected row: an outline in navy (marigold in dark mode)
+                if selected {
+                    let b = CreateSolidBrush(p.sel_line);
+                    let mut r = RECT { left: 0, top: ir.top, right: cr.right, bottom: ir.bottom };
+                    FrameRect(hdc, &r, b);
+                    r.left += 1;
+                    r.top += 1;
+                    r.right -= 1;
+                    r.bottom -= 1;
+                    FrameRect(hdc, &r, b);
+                    DeleteObject(b as HGDIOBJ);
+                }
                 CDRF_SKIPDEFAULT as isize
             }
             x if x == (CDDS_ITEMPREPAINT | CDDS_SUBITEM) => {

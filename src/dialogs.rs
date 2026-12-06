@@ -758,7 +758,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 // rounded frame around the input box (the edit control itself is borderless)
                 let fill = CreateSolidBrush(p.field);
-                let pen = CreatePen(PS_SOLID, 1, if GetFocus() == edit { p.sel_bg } else { p.border });
+                let pen = CreatePen(PS_SOLID, 1, if GetFocus() == edit { p.sel_line } else { p.border });
                 let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
                 let e = app.s(8);
                 RoundRect(wp as HDC, fr.left, fr.top, fr.right, fr.bottom, e, e);

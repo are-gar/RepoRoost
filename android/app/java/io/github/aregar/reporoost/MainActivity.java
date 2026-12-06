@@ -89,11 +89,11 @@ public class MainActivity extends Activity {
     };
     /** Row highlight for updates (background, text) by UPDATE_COLOR_NAMES index, dark and light. */
     private static final int[][] UPDATE_DARK = {
-        {0x1e4a2c, 0xc8f5d2}, {0x4d4210, 0xffe9a6}, {0x1d3b5e, 0xcfe3ff}, {0x16484a, 0xc4f1ec}, {0x3a2c5c, 0xe2d6ff},
+        {0x1a2a44, 0xd6e6ff}, {0x1e4a2c, 0xc8f5d2}, {0x4d4210, 0xffe9a6}, {0x1d3b5e, 0xcfe3ff}, {0x16484a, 0xc4f1ec}, {0x3a2c5c, 0xe2d6ff},
         {0x57203f, 0xffd3ec}, {0x5a3214, 0xffd9bd}, {0x5a1f26, 0xffd0d6}, {0x3f4248, 0xf0f1f3},
     };
     private static final int[][] UPDATE_LIGHT = {
-        {0xd8f5dd, 0x1b1b1b}, {0xfff3cd, 0x1b1b1b}, {0xdbeafe, 0x1b1b1b}, {0xd3f3ef, 0x1b1b1b}, {0xebe3fb, 0x1b1b1b},
+        {0xedf4fd, 0x1b1b1b}, {0xd8f5dd, 0x1b1b1b}, {0xfff3cd, 0x1b1b1b}, {0xdbeafe, 0x1b1b1b}, {0xd3f3ef, 0x1b1b1b}, {0xebe3fb, 0x1b1b1b},
         {0xfbe0ef, 0x1b1b1b}, {0xfde4d0, 0x1b1b1b}, {0xfbdcdf, 0x1b1b1b}, {0xe6e8eb, 0x1b1b1b},
     };
 
@@ -115,6 +115,13 @@ public class MainActivity extends Activity {
     private Menu menu;
     private String message = "";
     private boolean dark;
+    /** The redesign's colours for the theme in use (see Look). */
+    Look look;
+    private String themeName = "system";
+    /** "New releases" is shown: every project with an update, from every tab. */
+    private boolean allNew;
+    private int allUpdates;
+    private boolean hasToken;
     private int updateColor;
     /** The tab strip under the search bar, and the tabs it shows (from the last refresh; Main first). */
     private LinearLayout tabBox;
@@ -218,6 +225,7 @@ public class MainActivity extends Activity {
 
     private void applyTheme() {
         String theme = Core.prefs(this).getString("theme", "system");
+        themeName = theme;
         boolean systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         switch (theme) {
             case "light":
@@ -235,15 +243,17 @@ public class MainActivity extends Activity {
             default:
                 dark = systemDark; // AppTheme follows the system (values / values-night)
         }
+        look = Look.of(theme, dark);
     }
 
-    /** The chicken before the title in the top bar. */
+    /** The rooster before the title in the top bar. */
     private void showLogo() {
         if (getActionBar() == null) {
             return;
         }
         int size = dp(30);
-        Bitmap src = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        // the launcher icon is adaptive (not a bitmap); the bar uses the rounded square instead
+        Bitmap src = BitmapFactory.decodeResource(getResources(), R.drawable.logo);
         if (src == null) {
             return;
         }
@@ -262,22 +272,50 @@ public class MainActivity extends Activity {
     }
 
     private int subColor() {
-        return dark ? 0xff9aa0a6 : 0xff666666;
+        return look.muted;
+    }
+
+    /** A rounded rectangle: fill, optional outline (0 = none), corner radius in dp. */
+    GradientDrawable round(int fill, int stroke, float radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        if (stroke != 0) {
+            d.setStroke(dp(1), stroke);
+        }
+        d.setCornerRadius(dp(radius));
+        return d;
     }
 
     private void buildLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(look.page);
+
+        // tabs on the navy band under the app bar: "New releases", then the tabs (tap = show,
+        // long-press = menu, swipe the list = next/previous)
+        tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setBackgroundColor(look.bar);
+        tabBox = new LinearLayout(this);
+        tabBox.setOrientation(LinearLayout.HORIZONTAL);
+        tabBox.setPadding(dp(12), dp(2), dp(12), dp(12));
+        tabScroll.addView(tabBox);
+        root.addView(tabScroll);
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(6), dp(8), 0);
+        bar.setPadding(dp(12), dp(12), dp(12), dp(4));
         search = new EditText(this);
         search.setHint("Search (tag:name for a tag)");
         search.setSingleLine(true);
+        search.setTextSize(14);
+        search.setTextColor(look.fg);
+        search.setHintTextColor(look.muted);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        search.setBackground(round(look.field, look.border, 21));
+        search.setPadding(dp(16), 0, dp(12), 0);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -286,8 +324,10 @@ public class MainActivity extends Activity {
                 ui.postDelayed(refreshSoon, 200);
             }
         });
-        bar.addView(search, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(search, new LinearLayout.LayoutParams(0, dp(42), 1f));
         filterSpin = new Spinner(this);
+        filterSpin.setBackground(round(look.field, look.border, 21));
+        filterSpin.setPadding(dp(12), 0, dp(8), 0);
         filterSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (!fillingFilter && pos < filterValues.size() && !filterValues.get(pos).equals(filter)) {
@@ -297,20 +337,13 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        bar.addView(filterSpin, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(140), dp(42));
+        fp.setMarginStart(dp(8));
+        bar.addView(filterSpin, fp);
         root.addView(bar);
 
-        // tabs: one scrollable row of coloured pills (tap = show, long-press = menu, swipe the list = next/previous)
-        tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        tabBox = new LinearLayout(this);
-        tabBox.setOrientation(LinearLayout.HORIZONTAL);
-        tabBox.setPadding(dp(12), dp(6), dp(12), dp(2));
-        tabScroll.addView(tabBox);
-        root.addView(tabScroll);
-
         status = new TextView(this);
-        status.setPadding(dp(16), dp(2), dp(16), dp(4));
+        status.setPadding(dp(16), dp(4), dp(16), dp(8));
         status.setTextSize(13);
         status.setTextColor(subColor());
         root.addView(status);
@@ -321,9 +354,12 @@ public class MainActivity extends Activity {
 
         ListView list = new ListView(this);
         listView = list;
+        list.setBackgroundColor(look.card);
+        list.setDivider(new android.graphics.drawable.ColorDrawable(look.line));
+        list.setDividerHeight(1);
         list.setAdapter(adapter);
         list.setDrawSelectorOnTop(true);
-        list.setOnItemClickListener((parent, view, pos, id) -> showProjectDialog(adapter.rows.get(pos)));
+        list.setOnItemClickListener((parent, view, pos, id) -> showSheet(adapter.rows.get(pos)));
         // tap and hold: drag the project to a new place in the list, or onto a tab
         list.setOnItemLongClickListener((parent, view, pos, id) -> {
             startRowDrag(view, adapter.rows.get(pos));
@@ -410,7 +446,9 @@ public class MainActivity extends Activity {
     // The list
     // -------------------------------------------------------------------------
     void refresh() {
-        JSONObject v = Core.run("view", Core.args("query", search.getText().toString(), "filter", filter));
+        JSONObject v = Core.run("view", Core.args("query", search.getText().toString(), "filter", filter, "allNew", allNew));
+        allUpdates = v.optInt("allUpdates");
+        hasToken = v.optBoolean("hasToken");
         JSONArray rows = v.optJSONArray("rows");
         List<JSONObject> list = new ArrayList<>();
         for (int i = 0; rows != null && i < rows.length(); i++) {
@@ -433,6 +471,9 @@ public class MainActivity extends Activity {
                     + "(or share a link to RepoRoost from your browser).\n\nAlready using RepoRoost on Windows? Use Export there, "
                     + "then menu → Import here.");
             empty.setVisibility(View.VISIBLE);
+        } else if (list.isEmpty() && allNew) {
+            empty.setText("No new releases. Everything you follow is up to date.");
+            empty.setVisibility(View.VISIBLE);
         } else if (list.isEmpty()) {
             empty.setText("Nothing matches the search or filter.");
             empty.setVisibility(View.VISIBLE);
@@ -441,13 +482,18 @@ public class MainActivity extends Activity {
         }
         if (!busy) {
             String summary = (tabs.length() <= 1 ? "" : (currentTab.isEmpty() ? "Main" : currentTab) + ": ") + total + (total == 1 ? " project" : " projects");
-            if (v.optBoolean("wide")) {
+            if (allNew) {
+                summary = "New releases: " + list.size() + (list.size() == 1 ? " project" : " projects") + " with an update, in every tab";
+            } else if (v.optBoolean("wide")) {
                 summary = list.size() + " of " + v.optInt("allTotal") + " projects (all tabs)";
             } else if (list.size() != total) {
                 summary = list.size() + " of " + summary;
             }
             int updates = v.optInt("updates");
-            summary += " · " + updates + (updates == 1 ? " update" : " updates") + " · " + v.optString("lastSync");
+            if (!allNew) {
+                summary += " · " + updates + (updates == 1 ? " update" : " updates");
+            }
+            summary += " · " + v.optString("lastSync");
             int waiting = v.optInt("waiting");
             if (waiting > 0) {
                 summary += " · " + waiting + " wait for the rate limit";
@@ -466,18 +512,31 @@ public class MainActivity extends Activity {
         tabs = list;
         tabBox.removeAllViews();
         View selected = null;
+        // "New releases": every project with an update, from every tab
+        TextView news = tabPill("\u2193  New releases", allUpdates, allNew, 0);
+        news.setOnClickListener(v -> {
+            allNew = !allNew;
+            message = "";
+            refresh();
+        });
+        tabBox.addView(news);
         for (int i = 0; i < list.length(); i++) {
             JSONObject t = list.optJSONObject(i);
             String name = t.optString("name");
-            boolean on = name.equalsIgnoreCase(currentTab);
-            int updates = t.optInt("updates");
-            String label = t.optString("label") + (updates > 0 ? " \u00b7 " + updates : "");
-            // Every tab is filled with its colour, with white text (the palette is deep enough for
-            // that, see TAB_COLORS in core); the one shown gets a ring in the text colour and bold text.
-            int fill = 0xff000000 | t.optInt("rgb", 0x4A5568);
-            int line = on ? (dark ? 0xffe8eaed : 0xff1b1b1b) : fill;
-            TextView pill = tabPill(label, fill, line, 0xffffffff, on);
-            pill.setOnClickListener(v -> selectTab(name));
+            boolean on = !allNew && name.equalsIgnoreCase(currentTab);
+            // the tab shown is marigold; the others sit on the navy band with their colour as a dot
+            int dot = name.isEmpty() ? 0xffc9d6db : 0xff000000 | t.optInt("rgb", 0x4A5568);
+            TextView pill = tabPill(t.optString("label"), t.optInt("updates"), on, dot);
+            pill.setOnClickListener(v -> {
+                if (allNew) {
+                    allNew = false;
+                    if (name.equalsIgnoreCase(currentTab)) {
+                        refresh();
+                        return;
+                    }
+                }
+                selectTab(name);
+            });
             pill.setOnLongClickListener(v -> {
                 showTabMenu(name);
                 return true;
@@ -488,7 +547,7 @@ public class MainActivity extends Activity {
                 selected = pill;
             }
         }
-        TextView plus = tabPill(list.length() <= 1 ? "+  New tab" : "+", Color.TRANSPARENT, subColor(), subColor(), false);
+        TextView plus = tabPill(list.length() <= 1 ? "+  New tab" : "+", 0, false, 0);
         plus.setOnClickListener(v -> newTab(null));
         acceptDrops(plus, null);
         tabBox.addView(plus);
@@ -498,22 +557,42 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView tabPill(String text, int fill, int line, int fg, boolean bold) {
+    /** A pill on the tab band: marigold when on, else faint white; a colour dot; a count badge. */
+    private TextView tabPill(String text, int count, boolean on, int dot) {
+        TextView v = new TextView(this);
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        if (dot != 0) {
+            sb.append("\u25A0  ");
+            sb.setSpan(new android.text.style.ForegroundColorSpan(dot), 0, 1, 0);
+        }
+        sb.append(text);
+        if (count > 0) {
+            int start = sb.length();
+            sb.append("  ").append(String.valueOf(count));
+            sb.setSpan(new android.text.style.ForegroundColorSpan(on ? look.bar : look.accent), start, sb.length(), 0);
+            sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, sb.length(), 0);
+        }
+        v.setText(sb);
+        v.setTextSize(14);
+        v.setTextColor(on ? look.accentFg : look.barFg);
+        v.setSingleLine(true);
+        v.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setPadding(dp(14), 0, dp(14), 0);
+        v.setBackground(round(on ? look.accent : 0x1affffff, 0, 17));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        lp.setMarginEnd(dp(8));
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** A colour swatch in the tab colour list. */
+    private TextView swatch(String text, int fill) {
         TextView v = new TextView(this);
         v.setText(text);
         v.setTextSize(14);
-        v.setTextColor(fg);
-        v.setSingleLine(true);
-        v.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        v.setPadding(dp(14), dp(6), dp(14), dp(6));
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(dp(line == fill ? 1 : 2), line);
-        d.setCornerRadius(dp(16));
-        v.setBackground(d);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMarginEnd(dp(8));
-        v.setLayoutParams(lp);
+        v.setTextColor(0xffffffff);
+        v.setBackground(round(fill, 0, 16));
         return v;
     }
 
@@ -647,7 +726,7 @@ public class MainActivity extends Activity {
         AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Color of " + name).setView(scroll(box)).setNegativeButton("Cancel", null).create();
         for (int i = 0; i < n; i++) {
             int c = 0xff000000 | (rgb == null ? 0x4A5568 : rgb.optInt(i, 0x4A5568));
-            TextView v = tabPill(names.optString(i), c, c, 0xffffffff, false);
+            TextView v = swatch(names.optString(i), c);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMargins(0, dp(4), 0, dp(4));
             v.setLayoutParams(lp);
@@ -870,87 +949,144 @@ public class MainActivity extends Activity {
         @Override public long getItemId(int pos) { return pos; }
 
         final class Holder {
-            TextView name, release, statusText, sub;
-            LinearLayout tags;
+            View avatar;
+            TextView name, date, sub;
+            LinearLayout release, tags;
         }
 
         @Override
         public View getView(int pos, View view, ViewGroup parent) {
             Holder h;
             if (view == null) {
+                // [avatar] name ............ date
+                //          old -> [new]  (or: tag · up to date)
+                //          owner/repo · in Games
+                //          [tag] [tag]
                 LinearLayout row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(16), dp(10), dp(16), dp(10));
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(dp(16), dp(12), dp(14), dp(12));
                 h = new Holder();
+                h.avatar = new View(MainActivity.this);
+                LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dp(40), dp(40));
+                ap.setMarginEnd(dp(12));
+                row.addView(h.avatar, ap);
+                LinearLayout col = new LinearLayout(MainActivity.this);
+                col.setOrientation(LinearLayout.VERTICAL);
                 LinearLayout top = new LinearLayout(MainActivity.this);
                 top.setOrientation(LinearLayout.HORIZONTAL);
+                top.setGravity(Gravity.CENTER_VERTICAL);
                 h.name = new TextView(MainActivity.this);
                 h.name.setTextSize(16);
-                h.name.setTypeface(Typeface.DEFAULT_BOLD);
+                h.name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 h.name.setSingleLine(true);
                 h.name.setEllipsize(TextUtils.TruncateAt.END);
                 top.addView(h.name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                h.release = new TextView(MainActivity.this);
-                h.release.setTextSize(14);
-                h.release.setSingleLine(true);
-                h.release.setPadding(dp(8), 0, 0, 0);
-                top.addView(h.release);
-                row.addView(top);
-                h.statusText = new TextView(MainActivity.this);
-                h.statusText.setTextSize(13);
-                h.statusText.setMaxLines(2);
-                h.statusText.setEllipsize(TextUtils.TruncateAt.END);
-                row.addView(h.statusText);
+                h.date = new TextView(MainActivity.this);
+                h.date.setTextSize(12);
+                h.date.setSingleLine(true);
+                h.date.setPadding(dp(8), 0, 0, 0);
+                top.addView(h.date);
+                col.addView(top);
+                h.release = new LinearLayout(MainActivity.this);
+                h.release.setOrientation(LinearLayout.HORIZONTAL);
+                h.release.setGravity(Gravity.CENTER_VERTICAL);
+                h.release.setPadding(0, dp(3), 0, dp(2));
+                col.addView(h.release);
                 h.sub = new TextView(MainActivity.this);
                 h.sub.setTextSize(12);
                 h.sub.setSingleLine(true);
                 h.sub.setEllipsize(TextUtils.TruncateAt.END);
-                row.addView(h.sub);
+                col.addView(h.sub);
                 h.tags = new LinearLayout(MainActivity.this);
                 h.tags.setOrientation(LinearLayout.HORIZONTAL);
-                h.tags.setPadding(0, dp(4), 0, 0);
-                row.addView(h.tags);
+                h.tags.setPadding(0, dp(5), 0, 0);
+                col.addView(h.tags);
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 row.setTag(h);
                 view = row;
             } else {
                 h = (Holder) view.getTag();
             }
             JSONObject r = rows.get(pos);
-            String kind = r.optString("kind");
-            int fg = dark ? 0xffe8eaed : 0xff1b1b1b;
-            int bgColor = Color.TRANSPARENT;
-            if (r.optBoolean("update")) {
-                int[] c = (dark ? UPDATE_DARK : UPDATE_LIGHT)[Math.max(0, Math.min(updateColor, UPDATE_DARK.length - 1))];
-                bgColor = 0xff000000 | c[0];
+            boolean update = r.optBoolean("update");
+            int fg = look.fg;
+            int bg = look.card;
+            if (update) {
+                int i = Math.max(0, Math.min(updateColor, UPDATE_DARK.length - 1));
+                int[] c = (dark ? UPDATE_DARK : UPDATE_LIGHT)[i];
+                bg = i == 0 && "black".equals(themeName) ? look.blackSky() : 0xff000000 | c[0];
                 fg = 0xff000000 | c[1];
             }
-            view.setBackgroundColor(bgColor);
+            // rows with an update: the highlight, and a marigold stripe on the left edge
+            view.setBackground(new Look.RowBackground(bg, update ? look.accent : 0, dp(4)));
             applyDragLook(view, pos, r.optString("key"));
+            h.avatar.setBackground(new Look.Avatar(r.optString("title"), dp(14)));
             h.name.setText(r.optString("name"));
             h.name.setTextColor(fg);
-            h.release.setText(r.optString("release"));
-            h.release.setTextColor(fg);
-            h.statusText.setText(r.optString("status"));
-            int statusColor = fg;
-            if (kind.equals("error")) {
-                statusColor = dark ? 0xffff8a80 : 0xffb00020;
-            } else if (kind.equals("none")) {
-                statusColor = subColor();
-            }
-            h.statusText.setTextColor(statusColor);
-            String sub = r.optString("repo") + " · " + r.optString("source");
-            if (r.optBoolean("otherTab")) {
-                sub = "in " + r.optString("tabName") + " · " + sub;
-            }
             String pub = r.optString("published");
-            if (!pub.equals("-")) {
-                sub += " · " + pub;
+            h.date.setText(pub.equals("-") ? "" : shortDate(pub));
+            h.date.setTextColor(look.muted);
+            fillRelease(h.release, r, fg, false);
+            String sub = r.optString("repo");
+            if (r.optBoolean("otherTab") || allNew) {
+                sub += " \u00b7 in " + r.optString("tabName");
             }
             h.sub.setText(sub);
-            h.sub.setTextColor(r.optBoolean("update") ? fg : subColor());
+            h.sub.setTextColor(look.muted);
             fillTags(h.tags, r.optJSONArray("tags"));
             return view;
         }
+    }
+
+    /** "2026-11-22" -> "Nov 22" (this year) or "Nov 22, 2025". */
+    private static String shortDate(String iso) {
+        String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        try {
+            int y = Integer.parseInt(iso.substring(0, 4)), m = Integer.parseInt(iso.substring(5, 7)), d = Integer.parseInt(iso.substring(8, 10));
+            String s = months[m - 1] + " " + d;
+            int now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
+            return y == now ? s : s + ", " + y;
+        } catch (Exception e) {
+            return iso;
+        }
+    }
+
+    /** The release line: old -> [new] for an update, "tag · up to date", or the status (errors, none). */
+    private void fillRelease(LinearLayout box, JSONObject r, int fg, boolean big) {
+        box.removeAllViews();
+        float size = big ? 14 : 13;
+        String kind = r.optString("kind");
+        if (r.optBoolean("update")) {
+            String old = r.optString("seenTag");
+            if (!old.isEmpty()) {
+                box.addView(text(old, size, look.muted, false));
+                box.addView(text("  \u2192  ", size, look.badge, false));
+            }
+            TextView badge = text(r.optString("latestTag"), size, 0xffffffff, true);
+            badge.setPadding(dp(8), dp(1), dp(8), dp(1));
+            badge.setBackground(round(look.badge, 0, 6));
+            box.addView(badge);
+        } else if (kind.equals("error") || kind.equals("none")) {
+            TextView t = text(r.optString("status"), size, kind.equals("error") ? look.error : look.muted, false);
+            t.setMaxLines(2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            box.addView(t);
+        } else {
+            box.addView(text(r.optString("latestTag"), size, fg, false));
+            box.addView(text("  \u00b7 up to date", size, look.muted, false));
+        }
+    }
+
+    private TextView text(String s, float size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setSingleLine(true);
+        if (bold) {
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        return t;
     }
 
     private void fillTags(LinearLayout box, JSONArray tags) {
@@ -964,7 +1100,7 @@ public class MainActivity extends Activity {
             box.addView(pill(t.optString(0), 0xff000000 | c[0], 0xff000000 | c[1]));
         }
         if (n > shown) {
-            box.addView(pill("+" + (n - shown), dark ? 0xff3a3d42 : 0xffe1e1e1, dark ? 0xffe8eaed : 0xff1b1b1b));
+            box.addView(pill("+" + (n - shown), look.line, look.fg));
         }
     }
 
@@ -1178,87 +1314,260 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showProjectDialog(JSONObject r) {
+    /**
+     * Tap a project: a sheet from the bottom with everything about it (the Windows app's details
+     * panel): name, description, the new release, Mark as seen / Release / Repo, the release notes,
+     * tags, and the rest of the actions. Swipe it down or tap outside to close it.
+     */
+    private void showSheet(JSONObject r) {
         final String key = r.optString("key");
+        final boolean update = r.optBoolean("update");
+        final boolean hasRelease = !r.optString("release").equals("-");
+        android.app.Dialog d = new android.app.Dialog(this);
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(8), 0, dp(8));
-        StringBuilder info = new StringBuilder();
-        String desc = r.optString("description");
-        if (!desc.isEmpty()) {
-            info.append(desc).append("\n\n");
-        }
-        info.append(r.optString("status")).append('\n');
-        info.append("Release: ").append(r.optString("release")).append("   Published: ").append(r.optString("published")).append('\n');
-        info.append(r.optString("repo")).append(" · ").append(r.optString("source")).append('\n');
-        info.append("Last checked: ").append(r.optString("checked"));
-        TextView infoView = new TextView(this);
-        infoView.setText(info);
-        infoView.setTextIsSelectable(true);
-        infoView.setPadding(dp(24), 0, dp(24), dp(12));
-        infoView.setTextColor(subColor());
-        box.addView(infoView);
+        GradientDrawable bgd = new GradientDrawable();
+        bgd.setColor(look.sheet);
+        float rad = dp(22);
+        bgd.setCornerRadii(new float[] {rad, rad, rad, rad, 0, 0, 0, 0});
+        box.setBackground(bgd);
+        int pad = dp(20);
 
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(r.optString("title")).setView(scroll(box)).setNegativeButton("Close", null).create();
-        List<String> labels = new ArrayList<>();
-        List<Runnable> actions = new ArrayList<>();
-        labels.add("Open release page");
-        actions.add(() -> openUrl(r.optString("releaseUrl")));
-        if (!r.optString("release").equals("-")) {
-            labels.add("Release notes\u2026");
-            actions.add(() -> showNotes(key));
+        // the handle, then avatar + name + where
+        View handle = new View(this);
+        handle.setBackground(round(look.border, 0, 2));
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(dp(40), dp(4));
+        hp.gravity = Gravity.CENTER_HORIZONTAL;
+        hp.setMargins(0, dp(10), 0, dp(8));
+        box.addView(handle, hp);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(pad, dp(4), pad, 0);
+        View av = new View(this);
+        av.setBackground(new Look.Avatar(r.optString("title"), dp(16)));
+        LinearLayout.LayoutParams avp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        avp.setMarginEnd(dp(12));
+        head.addView(av, avp);
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text(r.optString("name"), 20, look.fg, true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(title);
+        TextView where = text(r.optString("repo") + " \u00b7 " + r.optString("source") + " \u00b7 in " + r.optString("tabName"), 13, look.muted, false);
+        where.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(where);
+        head.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(head);
+        String desc = r.optString("description");
+        if (r.optString("kind").equals("error")) {
+            desc = r.optString("status");
         }
-        labels.add("Open repository");
-        actions.add(() -> openUrl(r.optString("repoUrl")));
-        if (r.optBoolean("update")) {
-            labels.add("Mark as seen");
-            actions.add(() -> show(Core.run("markSeen", Core.args("keys", key))));
+        if (!desc.isEmpty()) {
+            TextView dv = new TextView(this);
+            dv.setText(desc);
+            dv.setTextSize(14);
+            dv.setTextColor(r.optString("kind").equals("error") ? look.error : look.fg);
+            dv.setLineSpacing(0, 1.15f);
+            dv.setMaxLines(4);
+            dv.setEllipsize(TextUtils.TruncateAt.END);
+            dv.setTextIsSelectable(true);
+            dv.setPadding(pad, dp(10), pad, 0);
+            box.addView(dv);
         }
-        labels.add("Check this project now");
-        actions.add(() -> startCheck(Collections.singletonList(key), false));
-        labels.add("Move to tab\u2026" + (r.optString("tab").isEmpty() ? "" : "  (" + r.optString("tab") + ")"));
-        actions.add(() -> showMoveDialog(r));
-        labels.add("Edit tags…");
-        actions.add(() -> showTagsDialog(r));
-        labels.add("Rename…");
-        actions.add(() -> showRenameDialog(r));
-        labels.add(r.optBoolean("favorite") ? "Remove from favorites" : "Add to favorites");
-        actions.add(() -> show(Core.run("favorite", Core.args("key", key))));
-        labels.add("Remove from the list…");
-        actions.add(() -> confirm("Remove " + r.optString("title") + "?", "It is removed from RepoRoost (nothing changes on the server).", "Remove",
-                () -> show(Core.run("remove", Core.args("key", key)))));
-        TypedValue ripple = new TypedValue();
-        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
-        for (int i = 0; i < labels.size(); i++) {
-            TextView item = new TextView(this);
-            item.setText(labels.get(i));
-            item.setTextSize(16);
-            item.setTextColor(dark ? 0xffe8eaed : 0xff1b1b1b); // full-strength text: these are actions, not notes
-            item.setPadding(dp(24), dp(12), dp(24), dp(12));
-            item.setBackgroundResource(ripple.resourceId);
-            Runnable action = actions.get(i);
-            item.setOnClickListener(v -> {
-                d.dismiss();
-                action.run();
+        box.addView(divider(dp(14)));
+
+        // the release, and the three main actions
+        LinearLayout rel = new LinearLayout(this);
+        rel.setOrientation(LinearLayout.HORIZONTAL);
+        rel.setGravity(Gravity.CENTER_VERTICAL);
+        rel.setPadding(pad, 0, pad, 0);
+        if (update) {
+            rel.addView(text("New release  ", 14, look.fg, true));
+        }
+        LinearLayout relLine = new LinearLayout(this);
+        relLine.setOrientation(LinearLayout.HORIZONTAL);
+        relLine.setGravity(Gravity.CENTER_VERTICAL);
+        fillRelease(relLine, r, look.fg, true);
+        rel.addView(relLine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        String pub = r.optString("published");
+        if (!pub.equals("-")) {
+            rel.addView(text(shortDate(pub), 13, look.muted, false));
+        }
+        box.addView(rel);
+        LinearLayout acts = new LinearLayout(this);
+        acts.setOrientation(LinearLayout.HORIZONTAL);
+        acts.setPadding(pad, dp(12), pad, 0);
+        TextView main = update ? sheetButton("\u2713  Mark as seen", true) : sheetButton("\u21bb  Check now", true);
+        main.setOnClickListener(v -> {
+            d.dismiss();
+            if (update) {
+                show(Core.run("markSeen", Core.args("keys", key)));
+            } else {
+                startCheck(Collections.singletonList(key), false);
+            }
+        });
+        acts.addView(main, new LinearLayout.LayoutParams(0, dp(44), 1.6f));
+        TextView relBtn = sheetButton("Release", false);
+        relBtn.setEnabled(hasRelease);
+        relBtn.setAlpha(hasRelease ? 1f : 0.4f);
+        relBtn.setOnClickListener(v -> openUrl(r.optString("releaseUrl")));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        bp.setMarginStart(dp(8));
+        acts.addView(relBtn, bp);
+        TextView repoBtn = sheetButton("Repo", false);
+        repoBtn.setOnClickListener(v -> openUrl(r.optString("repoUrl")));
+        acts.addView(repoBtn, new LinearLayout.LayoutParams(bp));
+        box.addView(acts);
+        box.addView(divider(dp(14)));
+
+        // the release notes: read now with a token, else on request
+        TextView notesLabel = text("RELEASE NOTES", 11, look.muted, true);
+        notesLabel.setLetterSpacing(0.06f);
+        notesLabel.setPadding(pad, 0, pad, dp(6));
+        box.addView(notesLabel);
+        TextView notes = new TextView(this);
+        notes.setTextSize(14);
+        notes.setTextColor(look.fg);
+        notes.setLineSpacing(0, 1.15f);
+        notes.setTextIsSelectable(true);
+        notes.setPadding(pad, 0, pad, dp(8));
+        ScrollView notesScroll = new ScrollView(this);
+        notesScroll.addView(notes);
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        box.addView(notesScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(dp(140), screenH / 3)));
+        if (!hasRelease) {
+            notes.setText("No releases yet.");
+            notes.setTextColor(look.muted);
+        } else if (hasToken) {
+            loadNotesInto(key, notes);
+        } else {
+            // without a token, notes cost one of the 60 API calls an hour: read them on request
+            TextView load = sheetButton("Load release notes", false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+            lp.setMargins(pad, 0, pad, dp(8));
+            load.setPadding(dp(16), 0, dp(16), 0);
+            box.addView(load, box.indexOfChild(notesScroll), lp);
+            notes.setVisibility(View.GONE);
+            load.setOnClickListener(v -> {
+                box.removeView(load);
+                notes.setVisibility(View.VISIBLE);
+                loadNotesInto(key, notes);
             });
-            box.addView(item);
+        }
+        box.addView(divider(0));
+
+        // tags, then the rest of the actions
+        LinearLayout tagRow = new LinearLayout(this);
+        tagRow.setOrientation(LinearLayout.HORIZONTAL);
+        tagRow.setPadding(pad, dp(10), pad, 0);
+        fillTags(tagRow, r.optJSONArray("tags"));
+        if (tagRow.getChildCount() > 0) {
+            box.addView(tagRow);
+        }
+        HorizontalScrollView more = new HorizontalScrollView(this);
+        more.setHorizontalScrollBarEnabled(false);
+        LinearLayout moreBox = new LinearLayout(this);
+        moreBox.setOrientation(LinearLayout.HORIZONTAL);
+        moreBox.setPadding(pad, dp(10), pad, dp(16));
+        String[] labels = {"Tags", "Move to tab", "Rename", r.optBoolean("favorite") ? "\u2605 Favorite" : "\u2606 Favorite", "Check now", "Remove"};
+        Runnable[] actions = {
+            () -> showTagsDialog(r),
+            () -> showMoveDialog(r),
+            () -> showRenameDialog(r),
+            () -> show(Core.run("favorite", Core.args("key", key))),
+            () -> startCheck(Collections.singletonList(key), false),
+            () -> confirm("Remove " + r.optString("title") + "?", "It is removed from RepoRoost (nothing changes on the server).", "Remove",
+                    () -> show(Core.run("remove", Core.args("key", key)))),
+        };
+        for (int i = 0; i < labels.length; i++) {
+            if (!update && labels[i].equals("Check now")) {
+                continue; // already the main button
+            }
+            TextView b = smallButton(labels[i], i == labels.length - 1 ? look.error : look.fg);
+            Runnable act = actions[i];
+            b.setOnClickListener(v -> {
+                d.dismiss();
+                act.run();
+            });
+            moreBox.addView(b);
+        }
+        more.addView(moreBox);
+        box.addView(more);
+
+        // swipe the top of the sheet down to close it
+        GestureDetector fling = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+            @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
+                if (vy > 800 && b != null && a != null && b.getY() - a.getY() > dp(40)) {
+                    d.dismiss();
+                    return true;
+                }
+                return false;
+            }
+        });
+        View.OnTouchListener closer = (v, e) -> fling.onTouchEvent(e);
+        handle.setOnTouchListener(closer);
+        head.setOnTouchListener(closer);
+
+        d.setContentView(box);
+        d.setCanceledOnTouchOutside(true);
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setWindowAnimations(android.R.style.Animation_InputMethod); // slides up from the bottom
         }
         d.show();
     }
 
-    /** Read the release notes in the background (not on bg: a check may be running there) and show them. */
-    private void showNotes(String key) {
-        toast("Reading the release notes\u2026");
+    private View divider(int marginTop) {
+        View v = new View(this);
+        v.setBackgroundColor(look.line);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        lp.setMargins(0, marginTop, 0, dp(14));
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** A button in the sheet: filled (navy, marigold in dark mode) or outlined. */
+    private TextView sheetButton(String label, boolean primary) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setTextColor(primary ? look.primaryFg : look.fg);
+        b.setBackground(primary ? round(look.primary, 0, 12) : round(look.sheet, look.border, 12));
+        return b;
+    }
+
+    private TextView smallButton(String label, int color) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(13);
+        b.setTextColor(color);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setBackground(round(look.sheet, look.border, 10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.setMarginEnd(dp(8));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** Read the notes of `key` (not on bg: a check may be running there) into the sheet. */
+    private void loadNotesInto(String key, TextView into) {
+        into.setText("Reading the release notes\u2026");
         new Thread(() -> {
             JSONObject n = Core.run("notes", Core.args("key", key));
             ui.post(() -> {
-                if (isDestroyed()) {
-                    return;
-                }
-                if (n.optBoolean("ok")) {
-                    Dialogs.showNotes(this, n);
-                } else {
-                    alert("Release notes", n.optString("message"));
+                if (!isDestroyed()) {
+                    into.setText(n.optBoolean("ok") ? n.optString("text").trim() : n.optString("message"));
                 }
             });
         }, "RepoRoost notes").start();

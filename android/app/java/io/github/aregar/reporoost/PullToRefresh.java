@@ -49,14 +49,14 @@ final class PullToRefresh extends FrameLayout {
         maxPull = px(112);
         rest = px(60);
         stroke = px(2.5f);
-        disc.setColor(dark ? 0xff303134 : 0xffffffff);
+        disc.setColor(dark ? 0xff1a1f2b : 0xffffffff);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(px(1));
-        ring.setColor(dark ? 0xff5f6368 : 0xffd0d4da);
+        ring.setColor(dark ? 0xff353e52 : 0xffd1d3d8);
         arc.setStyle(Paint.Style.STROKE);
         arc.setStrokeWidth(stroke);
         arc.setStrokeCap(Paint.Cap.ROUND);
-        arc.setColor(dark ? 0xff8ab4f8 : 0xff1f5fad);
+        arc.setColor(dark ? 0xffffb627 : 0xff0f1a33);
         setWillNotDraw(false);
     }
 

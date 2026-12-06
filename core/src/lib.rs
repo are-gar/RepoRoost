@@ -296,7 +296,7 @@ pub struct Settings {
     /// removing one unstars it. Off (the default) = stars are only read (Sync stars).
     #[serde(default, skip_serializing_if = "is_false")]
     pub stars_two_way: bool,
-    /// Background of rows with an update: one of UPDATE_COLOR_NAMES in lowercase; "" = Green (the default).
+    /// Background of rows with an update: one of UPDATE_COLOR_NAMES in lowercase; "" = Sky (the default; Green before 1.4).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub update_color: String,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -843,18 +843,19 @@ pub fn apply_result(p: &mut Project, latest: Option<Release>, err: Option<String
 // ---------------------------------------------------------------------------
 /// Highlight colours for rows with an update (the GUI holds the actual colours, per theme).
 /// The first one is the default.
-pub const UPDATE_COLOR_NAMES: [&str; 9] = ["Green", "Yellow", "Blue", "Teal", "Purple", "Pink", "Orange", "Red", "Grey"];
+pub const UPDATE_COLOR_NAMES: [&str; 10] = ["Sky", "Green", "Yellow", "Blue", "Teal", "Purple", "Pink", "Orange", "Red", "Grey"];
 
-/// Index into UPDATE_COLOR_NAMES of a stored setting ("" or anything unknown = 0, Green).
+/// Index into UPDATE_COLOR_NAMES of a stored setting ("" or anything unknown = 0, Sky).
 pub fn update_color_index(setting: &str) -> usize {
     UPDATE_COLOR_NAMES.iter().position(|n| n.eq_ignore_ascii_case(setting.trim())).unwrap_or(0)
 }
 
-/// How a highlight choice is stored: "" for the default (Green), else the lowercase name.
+/// How a highlight choice is stored: "" for the default (Sky), else the lowercase name.
 pub fn clean_update_color(name: &str) -> &'static str {
     match update_color_index(name) {
         0 => "",
         i => match UPDATE_COLOR_NAMES[i] {
+            "Green" => "green",
             "Yellow" => "yellow",
             "Blue" => "blue",
             "Teal" => "teal",

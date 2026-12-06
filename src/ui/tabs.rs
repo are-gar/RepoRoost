@@ -1,6 +1,4 @@
-//! The tab strip between the filter row and the list: "Main" plus the user's own coloured tabs, and
-//! a "+" pill that adds one. Painted by the main window (WM_ERASEBKGND) like the rounded search
-//! boxes; clicks arrive as WM_LBUTTONDOWN / WM_CONTEXTMENU on the main window.
+//! Tabs: "Main" plus the user's own coloured tabs, listed in the sidebar (see ui/side.rs).
 //!
 //! Left click shows a tab; right click opens its menu (check, rename, colour, move, delete).
 //! Projects are moved between tabs from the list's right-click menu (Move to tab).
@@ -18,119 +16,9 @@ impl App {
         self.data.borrow().settings.tab.clone()
     }
 
-    /// Lay the pills out in `strip` (one row; squeezed with an ellipsis when they do not fit).
-    pub(super) fn layout_tabs(&self, strip: RECT) {
-        self.tab_strip.set(strip);
-        let (names, stats): (Vec<String>, Vec<(usize, usize)>) = {
-            let d = self.data.borrow();
-            (std::iter::once(String::new()).chain(d.settings.tabs.iter().map(|t| t.name.clone())).collect(), tab_stats(&d.projects, &d.settings.tabs))
-        };
-        unsafe {
-            let hdc = GetDC(self.hwnd.get());
-            let old = SelectObject(hdc, self.fonts.get().bold as HGDIOBJ);
-            let width = |text: &str| -> i32 {
-                let t = w(text);
-                let mut sz = SIZE { cx: 0, cy: 0 };
-                GetTextExtentPoint32W(hdc, t.as_ptr(), (t.len() - 1) as i32, &mut sz);
-                sz.cx + self.s(24)
-            };
-            let labels: Vec<String> = names.iter().zip(&stats).map(|(n, s)| tab_label(n, *s)).collect();
-            let mut widths: Vec<i32> = labels.iter().map(|l| width(l)).collect();
-            let plus_text = if names.len() == 1 { "+  New tab" } else { "+" };
-            let plus_w = width(plus_text).max(self.s(34));
-            SelectObject(hdc, old);
-            ReleaseDC(self.hwnd.get(), hdc);
-            let gap = self.s(6);
-            let avail = (strip.right - strip.left) - plus_w - gap * widths.len() as i32;
-            let need: i32 = widths.iter().sum();
-            if need > avail && need > 0 {
-                let min = self.s(56);
-                for wd in widths.iter_mut() {
-                    *wd = ((*wd as i64 * avail.max(0) as i64 / need as i64) as i32).max(min);
-                }
-            }
-            let mut x = strip.left;
-            let mut rects = Vec::with_capacity(names.len());
-            for (name, wd) in names.into_iter().zip(widths) {
-                rects.push((name, RECT { left: x, top: strip.top, right: x + wd, bottom: strip.bottom }));
-                x += wd + gap;
-            }
-            *self.tab_rects.borrow_mut() = rects;
-            *self.tab_labels.borrow_mut() = labels;
-            self.plus_rect.set(RECT { left: x, top: strip.top, right: (x + plus_w).min(strip.right.max(x + plus_w)), bottom: strip.bottom });
-            *self.plus_text.borrow_mut() = plus_text.to_string();
-        }
-    }
-
-    /// Repaint the strip after a change (names, counts, the current tab).
+    /// Repaint the tabs in the sidebar after a change (names, counts, the current tab).
     pub(super) fn refresh_tabs(&self) {
-        let strip = self.tab_strip.get();
-        if strip.right <= strip.left {
-            return;
-        }
-        self.layout_tabs(strip);
-        unsafe {
-            let mut r = strip;
-            r.top -= 2;
-            r.bottom += 2;
-            RedrawWindow(self.hwnd.get(), &r, null_mut(), RDW_INVALIDATE | RDW_ERASE);
-        }
-    }
-
-    pub(super) unsafe fn draw_tabs(&self, hdc: HDC) {
-        let p = self.pal();
-        let current = self.current_tab();
-        let colors: Vec<usize> = std::iter::once(usize::MAX).chain(self.data.borrow().settings.tabs.iter().map(|t| t.color)).collect();
-        let rects = self.tab_rects.borrow();
-        let labels = self.tab_labels.borrow();
-        SetBkMode(hdc, TRANSPARENT as i32);
-        let e = self.s(10);
-        for (i, (name, r)) in rects.iter().enumerate() {
-            let selected = name.eq_ignore_ascii_case(&current);
-            // Every tab is filled with its colour (deep shades: white text reads on all of them, see
-            // TAB_COLORS); the one shown gets a ring in the text colour and bold text.
-            let fill = hex(if colors[i] == usize::MAX { MAIN_TAB_COLOR } else { tab_rgb(colors[i]) });
-            let (line, text) = (if selected { p.fg } else { fill }, hex(0xFFFFFF));
-            let br = CreateSolidBrush(fill);
-            let pen = CreatePen(PS_SOLID, if selected { self.s(2) } else { 1 }, line);
-            let (ob, op) = (SelectObject(hdc, br as HGDIOBJ), SelectObject(hdc, pen as HGDIOBJ));
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, e, e);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            DeleteObject(br as HGDIOBJ);
-            DeleteObject(pen as HGDIOBJ);
-            let of = SelectObject(hdc, if selected { self.fonts.get().bold } else { self.fonts.get().ui } as HGDIOBJ);
-            SetTextColor(hdc, text);
-            let t = w(labels.get(i).map_or("", |s| s.as_str()));
-            let mut tr = RECT { left: r.left + self.s(10), top: r.top, right: r.right - self.s(10), bottom: r.bottom };
-            DrawTextW(hdc, t.as_ptr(), (t.len() - 1) as i32, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-            SelectObject(hdc, of);
-        }
-        // the "+" pill: dashed outline
-        let r = self.plus_rect.get();
-        if r.right > r.left {
-            let pen = CreatePen(PS_DOT, 1, p.sub_fg);
-            let (ob, op) = (SelectObject(hdc, GetStockObject(NULL_BRUSH)), SelectObject(hdc, pen as HGDIOBJ));
-            RoundRect(hdc, r.left, r.top, r.right, r.bottom, e, e);
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            DeleteObject(pen as HGDIOBJ);
-            let of = SelectObject(hdc, self.fonts.get().ui as HGDIOBJ);
-            SetTextColor(hdc, p.sub_fg);
-            let t = w(&self.plus_text.borrow());
-            let mut tr = r;
-            DrawTextW(hdc, t.as_ptr(), (t.len() - 1) as i32, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(hdc, of);
-        }
-    }
-
-    /// The tab under a client point: Some(Some(name)) a tab ("" = Main), Some(None) the "+" pill.
-    pub(super) fn tab_at(&self, x: i32, y: i32) -> Option<Option<String>> {
-        let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        if inside(&self.plus_rect.get()) {
-            return Some(None);
-        }
-        self.tab_rects.borrow().iter().find(|(_, r)| inside(r)).map(|(n, _)| Some(n.clone()))
+        self.refresh_side();
     }
 
     pub(super) fn select_tab(&self, name: &str) {
@@ -410,10 +298,4 @@ impl App {
         let dest = if target.is_empty() { MAIN_TAB.to_string() } else { format!("the tab {}", target) };
         self.set_status(&format!("Moved {} to {}.", plural(n, "project"), dest));
     }
-}
-
-/// "Games" or "Games · 3" (3 updates); "Main" for the built-in tab.
-fn tab_label(name: &str, (_, updates): (usize, usize)) -> String {
-    let n = if name.is_empty() { MAIN_TAB } else { name };
-    if updates > 0 { format!("{} \u{b7} {}", n, updates) } else { n.to_string() }
 }

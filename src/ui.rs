@@ -3,10 +3,12 @@
 mod draw;
 mod files;
 mod jobs;
+mod side;
 mod tabs;
 mod tags;
 mod tray;
 pub use tags::tag_chip_colors;
+use side::{mix, Side, G_NOTES, PANEL_W, SIDE_W};
 use tabs::{M_MOVE_BASE, M_MOVE_NEW, M_MOVE_NONE};
 use tags::suggest_sub;
 
@@ -56,6 +58,10 @@ pub const ID_LASTSYNC: i32 = 121;
 pub const ID_FMODE: i32 = 122;
 pub const ID_SUGGEST: i32 = 123;
 pub const ID_STOP: i32 = 124;
+pub const ID_REPO: i32 = 125;
+pub const ID_EDITTAGS: i32 = 126;
+pub const ID_PNOTES: i32 = 127;
+pub const ID_NOTES: i32 = 128;
 const TIMER_PENCIL: usize = 77;
 const TIMER_FILTER: usize = 78;
 /// Moves the busy bar while a star list is read (its length is not known in advance).
@@ -159,33 +165,60 @@ pub struct Palette {
     pub line: u32,
     pub link: u32,
     pub head_bg: u32,
+    /// The sidebar (deep navy): background, text, muted text, the row of the tab shown, tag chips.
+    pub chrome: u32,
+    pub chrome_fg: u32,
+    pub chrome_muted: u32,
+    pub chrome_sel: u32,
+    pub chrome_chip: u32,
+    /// Marigold: "New releases", update counts, the stripe on rows with an update, progress.
+    pub accent: u32,
+    pub accent_fg: u32,
+    /// Magenta: the new version of a project.
+    pub badge: u32,
+    pub badge_fg: u32,
+    /// Filled buttons (Check for updates, Mark as seen).
+    pub primary: u32,
+    pub primary_fg: u32,
+    /// Outline of the selected row; focus ring of the text boxes.
+    pub sel_line: u32,
 }
 
+/// The colours: deep navy sidebar, marigold highlights, magenta for new versions (see the design
+/// canvas, "Deep navy & Marigold"). Dark mode keeps the same accents on darker surfaces.
 pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: hex(0x202124), fg: hex(0xe8eaed), field: hex(0x2b2d31), sel_bg: hex(0x2f6fbf), sel_fg: hex(0xffffff),
-            btn_bg: hex(0x3a3d42), btn_active: hex(0x4a4d52), border: hex(0x4a4d52), update_bg: hex(0x4d4210),
-            update_fg: hex(0xffe9a6), error_fg: hex(0xff8a80), none_fg: hex(0x9aa0a6), sub_fg: hex(0x9aa0a6),
-            line: hex(0x3d4046), link: hex(0x4da3ff), head_bg: hex(0x33363b),
+            bg: hex(0x12161f), fg: hex(0xe8eaf0), field: hex(0x1a1f2b), sel_bg: hex(0x2a3a5c), sel_fg: hex(0xffffff),
+            btn_bg: hex(0x232a3a), btn_active: hex(0x2e3649), border: hex(0x353e52), update_bg: hex(0x1a2a44),
+            update_fg: hex(0xd6e6ff), error_fg: hex(0xff8a80), none_fg: hex(0x8a93a8), sub_fg: hex(0x9aa3b8),
+            line: hex(0x2a3142), link: hex(0x8ab8ff), head_bg: hex(0x1f2533),
+            chrome: hex(0x0a1020), chrome_fg: hex(0xffffff), chrome_muted: hex(0x8f99b3), chrome_sel: hex(0x1b2540),
+            chrome_chip: hex(0x222c48), accent: hex(0xffb627), accent_fg: hex(0x1b1b1f), badge: hex(0xe0457f),
+            badge_fg: hex(0xffffff), primary: hex(0xffb627), primary_fg: hex(0x1b1b1f), sel_line: hex(0xffb627),
         }
     } else {
         Palette {
-            bg: hex(0xf3f3f3), fg: hex(0x1b1b1b), field: hex(0xffffff), sel_bg: hex(0x0078d4), sel_fg: hex(0xffffff),
-            btn_bg: hex(0xe1e1e1), btn_active: hex(0xd0d0d0), border: hex(0xbdbdbd), update_bg: hex(0xfff3cd),
-            update_fg: hex(0x1b1b1b), error_fg: hex(0xb00020), none_fg: hex(0x777777), sub_fg: hex(0x666666),
-            line: hex(0xd4d4d4), link: hex(0x0b57d0), head_bg: hex(0xe5e5e5),
+            bg: hex(0xf5f6f9), fg: hex(0x141a26), field: hex(0xffffff), sel_bg: hex(0xdde6f4), sel_fg: hex(0x141a26),
+            btn_bg: hex(0xffffff), btn_active: hex(0xeceef3), border: hex(0xd1d3d8), update_bg: hex(0xedf4fd),
+            update_fg: hex(0x141a26), error_fg: hex(0xb00020), none_fg: hex(0x7a7f8a), sub_fg: hex(0x646a76),
+            line: hex(0xe3e5ea), link: hex(0xa5144d), head_bg: hex(0xf7f8fa),
+            chrome: hex(0x0f1a33), chrome_fg: hex(0xffffff), chrome_muted: hex(0xa4a9b5), chrome_sel: hex(0x2b3448),
+            chrome_chip: hex(0x343c50), accent: hex(0xffb627), accent_fg: hex(0x1b1b1f), badge: hex(0xc2185b),
+            badge_fg: hex(0xffffff), primary: hex(0x0f1a33), primary_fg: hex(0xffffff), sel_line: hex(0x0f1a33),
         }
     }
 }
 
 /// (background, text) of a row with an update, for highlight `i` (see UPDATE_COLOR_NAMES). Soft
-/// tints, so the row text stays easy to read; separate shades for dark and light mode.
+/// tints, so the row text stays easy to read; separate shades for dark and light mode. Every row
+/// with an update also gets a marigold stripe on its left edge.
 pub fn update_colors(dark: bool, i: usize) -> (u32, u32) {
     const N: usize = UPDATE_COLOR_NAMES.len();
     const DARK: [(u32, u32); N] = [
+        (0x1a2a44, 0xd6e6ff), // sky (the default)
         (0x1e4a2c, 0xc8f5d2), // green
-        (0x4d4210, 0xffe9a6), // yellow (the old default)
+        (0x4d4210, 0xffe9a6), // yellow
         (0x1d3b5e, 0xcfe3ff), // blue
         (0x16484a, 0xc4f1ec), // teal
         (0x3a2c5c, 0xe2d6ff), // purple
@@ -195,22 +228,23 @@ pub fn update_colors(dark: bool, i: usize) -> (u32, u32) {
         (0x3f4248, 0xf0f1f3), // grey
     ];
     const LIGHT: [(u32, u32); N] = [
-        (0xd8f5dd, 0x1b1b1b),
-        (0xfff3cd, 0x1b1b1b),
-        (0xdbeafe, 0x1b1b1b),
-        (0xd3f3ef, 0x1b1b1b),
-        (0xebe3fb, 0x1b1b1b),
-        (0xfbe0ef, 0x1b1b1b),
-        (0xfde4d0, 0x1b1b1b),
-        (0xfbdcdf, 0x1b1b1b),
-        (0xe6e8eb, 0x1b1b1b),
+        (0xedf4fd, 0x141a26),
+        (0xd8f5dd, 0x141a26),
+        (0xfff3cd, 0x141a26),
+        (0xdbeafe, 0x141a26),
+        (0xd3f3ef, 0x141a26),
+        (0xebe3fb, 0x141a26),
+        (0xfbe0ef, 0x141a26),
+        (0xfde4d0, 0x141a26),
+        (0xfbdcdf, 0x141a26),
+        (0xe6e8eb, 0x141a26),
     ];
     let (bg, fg) = if dark { DARK[i % N] } else { LIGHT[i % N] };
     (hex(bg), hex(fg))
 }
 
 /// Row height of the list at 96 DPI (room for the tag pills).
-const ROW_H: i32 = 28;
+const ROW_H: i32 = 32;
 
 #[derive(Clone, Copy)]
 struct Ctl {
@@ -231,6 +265,10 @@ pub struct Fonts {
     pub ui: HFONT,
     pub bold: HFONT,
     pub icon: HFONT,
+    /// The tab's name above the list; the project's name in the details panel; small caps labels.
+    pub title: HFONT,
+    pub name: HFONT,
+    pub small: HFONT,
 }
 
 #[derive(Clone, Copy)]
@@ -259,6 +297,8 @@ pub enum Job {
     },
     /// The release notes of `name` were read (Right-click > Release notes).
     Notes { name: String, result: Result<ReleaseNotes, String> },
+    /// The release notes for the details panel: project key, release id, the notes.
+    PanelNotes { key: String, id: String, result: Result<ReleaseNotes, String> },
     Stars { who: String, result: Result<Vec<RepoInfo>, String>, stopped: bool },
     /// An update check is about to check `current`; `finished` is the project it just checked.
     Progress { progress: CheckProgress, current: String, finished: Option<String> },
@@ -362,13 +402,28 @@ pub struct App {
     taskbar_tried: Cell<bool>,
     /// The mouse is over the Stop button (drawn red then).
     stop_hot: Cell<bool>,
-    /// The tab strip (see ui/tabs.rs): where it is, each tab ("" = All) with its pill and label,
-    /// and the "+" pill with its text.
-    tab_strip: Cell<RECT>,
-    tab_rects: RefCell<Vec<(String, RECT)>>,
-    tab_labels: RefCell<Vec<String>>,
-    plus_rect: Cell<RECT>,
-    plus_text: RefCell<String>,
+    /// The sidebar (see ui/side.rs): where it is, its rows, the row under the mouse (-1 none), where
+    /// the tag chips start (0 = no room for them) and where the last-check text goes.
+    side_rect: Cell<RECT>,
+    side_items: RefCell<Vec<(Side, RECT)>>,
+    side_hover: Cell<isize>,
+    side_tags_top: Cell<i32>,
+    side_info_top: Cell<i32>,
+    /// "New releases" is shown: every project with an update, from every tab.
+    all_new: Cell<bool>,
+    /// The title above the list, the card around the list, the details panel (shown when the
+    /// window is wide enough).
+    head_rect: Cell<RECT>,
+    list_card: Cell<RECT>,
+    panel_rect: Cell<RECT>,
+    panel_on: Cell<bool>,
+    /// The release notes box in the panel; notes read so far (project key -> (release id, text));
+    /// the project whose notes are being read.
+    notes_edit: Cell<HWND>,
+    notes_cache: RefCell<std::collections::HashMap<String, (String, String)>>,
+    notes_loading: RefCell<String>,
+    /// The app icon at sidebar size.
+    brand_icon: Cell<HICON>,
 }
 
 fn null_ctl() -> Ctl {
@@ -476,7 +531,7 @@ impl App {
             view: RefCell::new(Vec::new()),
             dark: Cell::new(dark),
             dpi: Cell::new(96),
-            fonts: Cell::new(Fonts { ui: null_mut(), bold: null_mut(), icon: null_mut() }),
+            fonts: Cell::new(Fonts { ui: null_mut(), bold: null_mut(), icon: null_mut(), title: null_mut(), name: null_mut(), small: null_mut() }),
             brushes: Cell::new(Brushes { bg: null_mut(), field: null_mut() }),
             busy: Cell::new(false),
             suppress: Cell::new(false),
@@ -523,11 +578,20 @@ impl App {
             taskbar: RefCell::new(None),
             taskbar_tried: Cell::new(false),
             stop_hot: Cell::new(false),
-            tab_strip: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
-            tab_rects: RefCell::new(Vec::new()),
-            tab_labels: RefCell::new(Vec::new()),
-            plus_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
-            plus_text: RefCell::new(String::new()),
+            side_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            side_items: RefCell::new(Vec::new()),
+            side_hover: Cell::new(-1),
+            side_tags_top: Cell::new(0),
+            side_info_top: Cell::new(0),
+            all_new: Cell::new(false),
+            head_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            list_card: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            panel_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
+            panel_on: Cell::new(false),
+            notes_edit: Cell::new(null_mut()),
+            notes_cache: RefCell::new(Default::default()),
+            notes_loading: RefCell::new(String::new()),
+            brand_icon: Cell::new(null_mut()),
         }
     }
 
@@ -639,7 +703,7 @@ impl App {
             // Start size: wide enough for every column, never bigger than the screen; centered.
             let dpi = self.dpi.get() as i32;
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let mut rc = RECT { left: 0, top: 0, right: 1260 * dpi / 96, bottom: 560 * dpi / 96 };
+            let mut rc = RECT { left: 0, top: 0, right: 1440 * dpi / 96, bottom: 820 * dpi / 96 };
             AdjustWindowRectExForDpi(&mut rc, WS_OVERLAPPEDWINDOW, 0, 0, dpi as u32);
             let (mut ww, mut wh) = (rc.right - rc.left, rc.bottom - rc.top);
             ww = ww.min(sw - 40);
@@ -747,6 +811,17 @@ impl App {
                 mk("BUTTON", text, WS_TABSTOP | BS_OWNERDRAW as u32, 0, id);
             }
             ShowWindow(GetDlgItem(hwnd, ID_STOP), SW_HIDE); // only while a check or star sync runs
+            ShowWindow(label, SW_HIDE); // the boxes say what they are for (cue banners)
+            ShowWindow(flabel, SW_HIDE);
+            const EM_SETCUEBANNER: u32 = 0x1501;
+            SendMessageW(entry, EM_SETCUEBANNER, 1, w("Add a project: owner/repo or URL").as_ptr() as isize);
+            SendMessageW(filter, EM_SETCUEBANNER, 1, w("Search projects, repositories, tags (Ctrl+F)").as_ptr() as isize);
+            // the release notes in the details panel: read-only, scrolls, no frame (the panel is the frame)
+            let notes = mk("EDIT", "", WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32, 0, ID_NOTES);
+            ShowWindow(notes, SW_HIDE);
+            self.notes_edit.set(notes);
+            let isz = self.s(24);
+            self.brand_icon.set(LoadImageW(self.hinst, 1 as *const u16, IMAGE_ICON, isz, isz, 0) as HICON);
             windows_sys::Win32::UI::Shell::SetWindowSubclass(GetDlgItem(hwnd, ID_STOP), Some(stop_sub), 4, 0);
             let list = mk(
                 "SysListView32", "",
@@ -755,6 +830,7 @@ impl App {
             );
             let status = mk("STATIC", "Add a project to get started.", SS_LEFT as u32 | SS_CENTERIMAGE as u32 | SS_NOTIFY as u32 | SS_ENDELLIPSIS as u32, 0, ID_STATUS);
             let last_sync = mk("STATIC", "", 0x2 /* SS_RIGHT */ | SS_CENTERIMAGE as u32, 0, ID_LASTSYNC);
+            ShowWindow(last_sync, SW_HIDE); // the sidebar shows the last check
             let tip = CreateWindowExW(
                 WS_EX_TOPMOST, w("tooltips_class32").as_ptr(), null(), WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
                 CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, null_mut(), hi, null(),
@@ -788,14 +864,6 @@ impl App {
             self.pencil.set(pencil);
             windows_sys::Win32::UI::Shell::SetWindowSubclass(list, Some(list_sub), 1, 0);
             windows_sys::Win32::UI::Shell::SetWindowSubclass(header, Some(header_sub), 2, 0);
-            // tooltip for the icon-only theme button
-            let mut ti: TTTOOLINFOW = std::mem::zeroed();
-            ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
-            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-            ti.hwnd = hwnd;
-            ti.uId = GetDlgItem(hwnd, ID_THEME) as usize;
-            ti.lpszText = -1isize as *mut u16; // LPSTR_TEXTCALLBACK
-            SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as isize);
             self.apply_fonts();
             self.apply_theme();
             let remembered = self.data.borrow().settings.search_tags;
@@ -810,9 +878,16 @@ impl App {
     fn make_fonts(&self) {
         let dpi = self.dpi.get();
         let old = self.fonts.get();
-        self.fonts.set(Fonts { ui: make_font("Segoe UI", 9, 400, dpi), bold: make_font("Segoe UI", 9, 700, dpi), icon: make_font("Segoe MDL2 Assets", 10, 400, dpi) });
+        self.fonts.set(Fonts {
+            ui: make_font("Segoe UI", 9, 400, dpi),
+            bold: make_font("Segoe UI", 9, 700, dpi),
+            icon: make_font("Segoe MDL2 Assets", 10, 400, dpi),
+            title: make_font("Segoe UI Semibold", 16, 600, dpi),
+            name: make_font("Segoe UI Semibold", 12, 600, dpi),
+            small: make_font("Segoe UI", 7, 700, dpi),
+        });
         unsafe {
-            for f in [old.ui, old.bold, old.icon] {
+            for f in [old.ui, old.bold, old.icon, old.title, old.name, old.small] {
                 if !f.is_null() {
                     DeleteObject(f as HGDIOBJ);
                 }
@@ -823,7 +898,7 @@ impl App {
     fn apply_fonts(&self) {
         unsafe {
             let (f, c) = (self.fonts.get(), self.ctl.get());
-            for h in [c.label, c.entry, c.flabel, c.filter, c.fcount, c.list, c.status, c.last_sync] {
+            for h in [c.label, c.entry, c.flabel, c.filter, c.fcount, c.list, c.status, c.last_sync, self.notes_edit.get()] {
                 SendMessageW(h, WM_SETFONT, f.ui as usize, 1);
             }
             // The list view hands its font to the header; set the bold one afterwards.
@@ -938,23 +1013,8 @@ impl App {
         }
     }
 
-    /// (left toolbar buttons, right toolbar buttons) as (id, width), plus the total width needed.
-    fn toolbar_plan(&self) -> (Vec<(i32, i32)>, Vec<(i32, i32)>, i32) {
-        unsafe {
-            let hdc = GetDC(self.hwnd.get());
-            let width = |id: i32| -> i32 {
-                let text = BUTTONS.iter().find(|b| b.0 == id).map_or("", |b| b.2);
-                self.button_width(hdc, text)
-            };
-            let left: Vec<(i32, i32)> = [ID_CHECK, ID_SEEN, ID_OPEN, ID_REMOVE].iter().map(|&i| (i, width(i))).collect();
-            let right: Vec<(i32, i32)> = [ID_SETTINGS, ID_EXPORT, ID_IMPORT, ID_STARS].iter().map(|&i| (i, width(i))).collect();
-            ReleaseDC(self.hwnd.get(), hdc);
-            let gap = self.s(8);
-            let total = left.iter().chain(right.iter()).map(|b| b.1).sum::<i32>() + gap * 7 + gap * 2 + self.s(20);
-            (left, right, total)
-        }
-    }
-
+    /// Where everything goes: the sidebar on the left; the header, the boxes, the list and the
+    /// status bar in the middle; the details panel on the right (when the window is wide enough).
     fn layout(&self) {
         unsafe {
             let hwnd = self.hwnd.get();
@@ -965,113 +1025,122 @@ impl App {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let (cw, ch) = (rc.right, rc.bottom);
-            let (m, gap, row_h, btn_h) = (self.s(10), self.s(8), self.s(28), self.s(30));
+            let (gap, row_h, btn_h) = (self.s(8), self.s(36), self.s(36));
+            let side_w = self.s(SIDE_W);
+            self.layout_side(RECT { left: 0, top: 0, right: side_w, bottom: ch });
+            // the panel only when the list keeps at least 560 px
+            let panel_w = self.s(PANEL_W);
+            let panel_on = cw - side_w - panel_w - self.s(20) >= self.s(560);
+            self.panel_on.set(panel_on);
+            let ml = side_w + self.s(24);
+            let mr = if panel_on { cw - panel_w - self.s(20) - self.s(16) } else { cw - self.s(20) };
             let hdc = GetDC(hwnd);
-            let label_w = self.text_width(hdc, "Project (repo URL or owner/repo):") + self.s(4);
             let add_w = self.button_width(hdc, "Add project");
-            // room for the widest "Last sync: Nov 25, 2026, 3:05 PM" whatever the current text is
-            let sync_w = self.text_width(hdc, "Last sync: May 00, 0000, 00:00 PM") + self.s(8);
-            let flabel_w = self.text_width(hdc, "Filter:") + self.s(4);
+            let check_w = self.button_width(hdc, "Check for updates");
             let mode_w = self.button_width(hdc, "Search: Tags").max(self.button_width(hdc, "Search: All"));
             let kind_w = self.button_width(hdc, "Show: Updates available");
             let clear_w = self.button_width(hdc, "Clear");
-            let count_w = self.text_width(hdc, if self.data.borrow().settings.search_all_tabs { "0000 of 0000 (all tabs)" } else { "0000 of 0000" }) + self.s(8);
-            // a little smaller than the toolbar buttons: tighter padding, 22 px high
+            let count_w = self.text_width(hdc, "0000 of 0000 (all tabs)") + self.s(8);
             let stop_w = self.s(7 + 16 + 6 + 7) + self.text_width(hdc, "Stop");
             ReleaseDC(hwnd, hdc);
-            // One batched move for every control: a single repaint pass instead of one per control.
-            let mut batch = BeginDeferWindowPos(32);
+            let mut batch = BeginDeferWindowPos(40);
             let mut mv = |h: HWND, x: i32, y: i32, w: i32, hh: i32| {
                 if !batch.is_null() {
                     batch = DeferWindowPos(batch, h, null_mut(), x, y, w.max(1), hh.max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             };
-            mv(c.label, m, m, label_w, row_h);
-            let add = GetDlgItem(hwnd, ID_ADD);
-            mv(add, cw - m - add_w, m, add_w, row_h);
-            // The repo box is a rounded frame drawn by the window (see WM_ERASEBKGND); the real edit
-            // control sits inside it, borderless, and takes the same field colour.
-            let fr = RECT { left: m + label_w + gap, top: m, right: cw - m - add_w - gap, bottom: m + row_h };
-            self.entry_frame.set(fr);
             let th = self.s(18).min(row_h - 2);
-            mv(c.entry, fr.left + self.s(8), fr.top + (row_h - th) / 2, fr.right - fr.left - 2 * self.s(8), th);
-            let y2 = m + row_h + self.s(6);
-            let (left, right, _) = self.toolbar_plan();
-            let mut x = m;
-            for (id, bw) in left {
-                mv(GetDlgItem(hwnd, id), x, y2, bw, btn_h);
-                x += bw + gap;
-            }
-            let mut x = cw - m;
-            for (id, bw) in right {
-                x -= bw;
-                mv(GetDlgItem(hwnd, id), x, y2, bw, btn_h);
-                x -= gap;
-            }
-            // second row: search box, status filter, clear, "n of m"
-            let y3 = y2 + btn_h + self.s(6);
-            mv(c.flabel, m, y3, flabel_w, row_h);
-            let mut x = cw - m - count_w;
+            // header: title on the left; add box, Add and Check for updates on the right
+            let top = self.s(20);
+            let hy = top + self.s(8);
+            let mut x = mr - check_w;
+            mv(GetDlgItem(hwnd, ID_CHECK), x, hy, check_w, btn_h);
+            x -= gap + add_w;
+            mv(GetDlgItem(hwnd, ID_ADD), x, hy, add_w, btn_h);
+            let entry_w = ((mr - ml) / 3).clamp(self.s(180), self.s(320));
+            let fr = RECT { left: x - gap - entry_w, top: hy, right: x - gap, bottom: hy + row_h };
+            self.entry_frame.set(fr);
+            mv(c.entry, fr.left + self.s(10), fr.top + (row_h - th) / 2, fr.right - fr.left - 2 * self.s(10), th);
+            self.head_rect.set(RECT { left: ml, top, right: fr.left - self.s(16), bottom: top + self.s(52) });
+            mv(c.label, 0, 0, 1, 1);
+            // search row: [Search: All][ search box ][Show][Clear] n projects
+            let y3 = top + self.s(66);
+            mv(c.flabel, 0, 0, 1, 1);
+            mv(GetDlgItem(hwnd, ID_FMODE), ml, y3, mode_w, row_h);
+            let mut x = mr - count_w;
             mv(c.fcount, x, y3, count_w, row_h);
             x -= gap + clear_w;
             mv(GetDlgItem(hwnd, ID_FCLEAR), x, y3, clear_w, row_h);
             x -= gap + kind_w;
             mv(GetDlgItem(hwnd, ID_FKIND), x, y3, kind_w, row_h);
-            mv(GetDlgItem(hwnd, ID_FMODE), m + flabel_w + gap, y3, mode_w, row_h);
-            let fl = m + flabel_w + gap + mode_w + gap;
+            let fl = ml + mode_w + gap;
             let ff = RECT { left: fl, top: y3, right: (x - gap).max(fl + self.s(40)), bottom: y3 + row_h };
             self.filter_frame.set(ff);
-            mv(c.filter, ff.left + self.s(8), ff.top + (row_h - th) / 2, ff.right - ff.left - 2 * self.s(8), th);
-            let status_h = self.s(28);
-            // the tab strip (painted by this window), then the list
-            let tabs_top = y3 + row_h + self.s(8);
-            let tabs_h = self.s(26);
-            self.layout_tabs(RECT { left: m, top: tabs_top, right: cw - m, bottom: tabs_top + tabs_h });
-            let top = tabs_top + tabs_h + self.s(6);
-            mv(c.list, m, top, cw - 2 * m, ch - top - status_h - self.s(2));
-            let tsz = self.s(28);
-            mv(GetDlgItem(hwnd, ID_THEME), cw - m - tsz, ch - status_h + (status_h - tsz) / 2, tsz, tsz);
-            let sync_x = cw - m - tsz - gap - sync_w;
-            mv(c.last_sync, sync_x, ch - status_h, sync_w, status_h);
-            // While a check or star sync runs: [status text] [progress bar] [Stop] [last sync] [theme]
-            let mut status_right = sync_x - gap;
+            mv(c.filter, ff.left + self.s(10), ff.top + (row_h - th) / 2, ff.right - ff.left - 2 * self.s(10), th);
+            // the list in a rounded card, the status bar under it
+            let status_h = self.s(30);
+            let card = RECT { left: ml, top: y3 + row_h + self.s(14), right: mr, bottom: ch - status_h - self.s(8) };
+            self.list_card.set(card);
+            let inset = self.s(6);
+            mv(c.list, card.left + 1, card.top + inset, card.right - card.left - 2, card.bottom - card.top - 2 * inset);
+            mv(c.last_sync, 0, 0, 1, 1);
+            let sb = ch - status_h - self.s(4);
+            let mut status_right = mr;
             if self.progress.get() != Prog::Off {
-                let stop_h = self.s(22);
-                let stop_x = sync_x - gap - stop_w;
-                mv(GetDlgItem(hwnd, ID_STOP), stop_x, ch - status_h + (status_h - stop_h) / 2, stop_w, stop_h);
-                // the bar takes up to a fifth of the window, but leaves the status text room
-                let bar_w = ((cw / 5).clamp(self.s(120), self.s(260))).min(stop_x - gap - m - self.s(160)).max(0);
+                let stop_h = self.s(24);
+                let stop_x = mr - stop_w;
+                mv(GetDlgItem(hwnd, ID_STOP), stop_x, sb + (status_h - stop_h) / 2, stop_w, stop_h);
+                let bar_w = (((mr - ml) / 4).clamp(self.s(120), self.s(260))).min(stop_x - gap - ml - self.s(160)).max(0);
                 let bar_h = self.s(8);
                 let bar_x = stop_x - gap - bar_w;
-                let bar_y = ch - status_h + (status_h - bar_h) / 2;
+                let bar_y = sb + (status_h - bar_h) / 2;
                 self.progress_rect.set(RECT { left: bar_x, top: bar_y, right: bar_x + bar_w, bottom: bar_y + bar_h });
                 status_right = bar_x - gap;
             } else {
                 self.progress_rect.set(RECT { left: 0, top: 0, right: 0, bottom: 0 });
             }
-            mv(c.status, m, ch - status_h, status_right - m, status_h);
+            mv(c.status, ml, sb, status_right - ml, status_h);
+            // the details panel and its controls
+            let pr = RECT { left: cw - panel_w - self.s(20), top: self.s(20), right: cw - self.s(20), bottom: ch - self.s(16) };
+            self.panel_rect.set(if panel_on { pr } else { RECT { left: 0, top: 0, right: 0, bottom: 0 } });
+            let (bt, notes, bottom_top) = self.panel_geometry();
+            let pad = self.s(18);
+            // Mark as seen, Release page, Repository: the panel's width shared out evenly
+            let bgap = self.s(6);
+            let bw = (pr.right - pr.left - 2 * pad - 2 * bgap) / 3;
+            for (i, id) in [ID_SEEN, ID_OPEN, ID_REPO].into_iter().enumerate() {
+                mv(GetDlgItem(hwnd, id), pr.left + pad + i as i32 * (bw + bgap), bt, bw, self.s(32));
+            }
+            mv(self.notes_edit.get(), notes.left, notes.top, notes.right - notes.left, notes.bottom - notes.top);
+            let hdc = GetDC(hwnd);
+            let load_w = self.button_width(hdc, "Load release notes");
+            let tags_w = self.button_width(hdc, "Edit tags");
+            let rem_w = self.button_width(hdc, "Remove");
+            ReleaseDC(hwnd, hdc);
+            mv(GetDlgItem(hwnd, ID_PNOTES), notes.left, notes.top, load_w, self.s(32));
+            mv(GetDlgItem(hwnd, ID_EDITTAGS), pr.left + pad, bottom_top, tags_w, self.s(30));
+            mv(GetDlgItem(hwnd, ID_REMOVE), pr.right - pad - rem_w, bottom_top, rem_w, self.s(30));
             if !batch.is_null() {
                 EndDeferWindowPos(batch);
             }
-            // The rounded repo frame is painted by this window, so the old frame (a different width)
-            // must be erased explicitly or stale white pieces stay behind while resizing.
-            let strip = RECT { left: 0, top: 0, right: cw, bottom: y3 + row_h + self.s(8) + self.s(26) + self.s(4) };
-            RedrawWindow(hwnd, &strip, null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-            // A STATIC with an ellipsis only repaints the newly exposed part when it grows, which
-            // garbles the text; repaint the whole control (and its background) every time.
+            for id in [ID_SEEN, ID_OPEN, ID_REPO, ID_EDITTAGS, ID_REMOVE, ID_PNOTES] {
+                if !panel_on {
+                    ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+                }
+            }
+            if !panel_on {
+                ShowWindow(self.notes_edit.get(), SW_HIDE);
+            }
+            RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
             RedrawWindow(c.status, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
-            RedrawWindow(c.last_sync, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE);
-            // the bottom bar behind the progress bar is painted by this window (WM_ERASEBKGND)
-            let bottom = RECT { left: 0, top: ch - status_h, right: cw, bottom: ch };
-            RedrawWindow(hwnd, &bottom, null_mut(), RDW_INVALIDATE | RDW_ERASE);
             self.apply_columns();
+            self.refresh_panel();
         }
     }
 
     fn min_track(&self) -> (i32, i32) {
         unsafe {
-            let (_, _, tb) = self.toolbar_plan();
-            let mut rc = RECT { left: 0, top: 0, right: tb.max(self.s(700)), bottom: self.s(340) };
+            let mut rc = RECT { left: 0, top: 0, right: self.s(SIDE_W + 700), bottom: self.s(520) };
             AdjustWindowRectExForDpi(&mut rc, WS_OVERLAPPEDWINDOW, 0, 0, self.dpi.get());
             (rc.right - rc.left, rc.bottom - rc.top)
         }
@@ -1083,8 +1152,10 @@ impl App {
             let c = self.ctl.get();
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(c.list, &mut rc);
-            let base: Vec<i32> = self.col_base.borrow().iter().map(|&v| self.s(v)).collect();
-            let low: Vec<i32> = COL_MIN.iter().map(|&v| self.s(v)).collect();
+            // with the details panel open, Source and Last checked are in the panel instead
+            let hidden = |i: usize| self.panel_on.get() && matches!(COLS[i].0, "source" | "checked");
+            let base: Vec<i32> = self.col_base.borrow().iter().enumerate().map(|(i, &v)| if hidden(i) { 0 } else { self.s(v) }).collect();
+            let low: Vec<i32> = COL_MIN.iter().enumerate().map(|(i, &v)| if hidden(i) { 0 } else { self.s(v) }).collect();
             let widths = layout_columns(&base, &low, rc.right);
             let changed: Vec<(usize, i32)> = widths
                 .iter()
@@ -1112,12 +1183,18 @@ impl App {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(c.list, &mut rc);
             let low: Vec<i32> = COL_MIN.iter().map(|&v| self.s(v)).collect();
-            let mut cur: Vec<i32> = (0..COLS.len()).map(|i| (SendMessageW(c.list, LVM_GETCOLUMNWIDTH, i, 0) as i32).max(low[i])).collect();
+            let hidden = |i: usize| self.panel_on.get() && matches!(COLS[i].0, "source" | "checked");
+            let mut cur: Vec<i32> = (0..COLS.len()).map(|i| if hidden(i) { 0 } else { (SendMessageW(c.list, LVM_GETCOLUMNWIDTH, i, 0) as i32).max(low[i]) }).collect();
             let slack = rc.right - cur.iter().sum::<i32>();
             if slack > 0 {
                 *cur.last_mut().unwrap() += slack;
             }
-            *self.col_base.borrow_mut() = cur.iter().map(|&v| v * 96 / self.dpi.get() as i32).collect();
+            let old = self.col_base.borrow().clone();
+            *self.col_base.borrow_mut() = cur
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| if self.panel_on.get() && matches!(COLS[i].0, "source" | "checked") { old[i] } else { v * 96 / self.dpi.get() as i32 })
+                .collect();
             for (i, wd) in cur.iter().enumerate() {
                 SendMessageW(c.list, LVM_SETCOLUMNWIDTH, i, *wd as isize);
             }
@@ -1277,11 +1354,13 @@ impl App {
             self.suppress.set(true);
             {
                 let data = self.data.borrow();
-                let kind = self.filter_kind.borrow().clone();
+                // "New releases": every project with an update, from every tab
+                let all_new = self.all_new.get();
+                let kind = if all_new { "update".to_string() } else { self.filter_kind.borrow().clone() };
                 let ignored = &data.settings.dup_ignored;
                 let tab = data.settings.tab.clone();
                 // with "Search all tabs", a search or Show filter looks in every tab
-                let wide = data.settings.search_all_tabs && self.filter_active();
+                let wide = all_new || (data.settings.search_all_tabs && self.filter_active());
                 let shown: Vec<bool> = filter_matches_with(&data.projects, &self.filter_query(), &kind, self.tags_mode.get(), ignored)
                     .into_iter()
                     .zip(&data.projects)
@@ -1320,6 +1399,7 @@ impl App {
             self.apply_columns();
         }
         self.refresh_tabs(); // update counts on the tabs
+        self.refresh_panel();
         // A status message about the filter ("Showing projects tagged ...") is out of date once the
         // filter changed (Esc, Clear, other text, another Show value).
         let stale = self.filter_note.borrow().as_ref().is_some_and(|n| *n != self.filter_state());
@@ -1412,6 +1492,7 @@ impl App {
         unsafe {
             SetWindowTextW(self.ctl.get().last_sync, w(&text).as_ptr());
         }
+        self.refresh_side();
     }
 
     /// Records "now" as the last sync (saved with the next persist).
@@ -1479,18 +1560,20 @@ impl App {
                 self.set_status(&t);
             }
         }
+        self.refresh_panel();
     }
 
     fn set_busy(&self, busy: bool, text: Option<&str>) {
         self.busy.set(busy);
         unsafe {
-            for id in [ID_ADD, ID_CHECK, ID_STARS] {
+            for id in [ID_ADD, ID_CHECK] {
                 EnableWindow(GetDlgItem(self.hwnd.get(), id), (!busy) as i32);
             }
         }
         if let Some(t) = text {
             self.set_status(t);
         }
+        self.refresh_side(); // Sync stars greys out while busy
     }
 
     // ------------------------------------------------------------------ progress
@@ -2043,6 +2126,13 @@ impl App {
             return 0;
         }
         if h.hwndFrom == c.header {
+            // a column hidden while the details panel is open cannot be dragged open
+            if h.code == HDN_BEGINTRACKW {
+                let i = (*(nm as *const NMHEADERW)).iItem as usize;
+                if self.panel_on.get() && COLS.get(i).is_some_and(|col| matches!(col.0, "source" | "checked")) {
+                    return 1;
+                }
+            }
             if h.code == HDN_ENDTRACKW || h.code == HDN_DIVIDERDBLCLICKW {
                 PostMessageW(self.hwnd.get(), WM_TRACKED, 0, 0);
             }
@@ -2178,7 +2268,16 @@ impl App {
         let _ = from;
         match id {
             ID_ADD => self.add_project(),
+            ID_CHECK if self.all_new.get() => self.check_projects(None),
             ID_CHECK => self.check_updates(),
+            ID_REPO => self.open_repo(),
+            ID_EDITTAGS => self.edit_tags(),
+            ID_PNOTES => {
+                if let Some(p) = self.panel_project() {
+                    self.load_panel_notes(&p);
+                    self.refresh_panel();
+                }
+            }
             ID_SEEN => self.mark_seen(),
             ID_OPEN => self.open_release(),
             ID_REMOVE => self.remove_selected(),
@@ -2275,20 +2374,18 @@ fn post_job(target: usize, job: Job) {
     }
 }
 
-const BUTTONS: [(i32, u16, &str); 14] = [
+const BUTTONS: [(i32, u16, &str); 12] = [
     (ID_FMODE, G_SEARCH, ""),
     (ID_FKIND, G_FILTER, ""),
     (ID_FCLEAR, G_CLEAR, "Clear"),
     (ID_ADD, G_PLUS, "Add project"),
     (ID_CHECK, G_REFRESH, "Check for updates"),
     (ID_SEEN, G_EYE, "Mark as seen"),
-    (ID_OPEN, G_OPEN, "Open release page"),
+    (ID_OPEN, G_OPEN, "Release page"),
+    (ID_REPO, side::G_GLOBE, "Repository"),
+    (ID_EDITTAGS, G_TAG, "Edit tags"),
+    (ID_PNOTES, G_NOTES, "Load release notes"),
     (ID_REMOVE, G_TRASH, "Remove"),
-    (ID_SETTINGS, G_GEAR, "Settings"),
-    (ID_THEME, G_MOON, ""),
-    (ID_EXPORT, G_EXPORT, "Export"),
-    (ID_IMPORT, G_IMPORT, "Import"),
-    (ID_STARS, G_STAR, "Sync stars"),
     (ID_STOP, G_STOP, "Stop"),
 ];
 
@@ -2329,13 +2426,22 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             FillRect(wp as HDC, &rc, app.brushes.get().bg);
+            app.draw_side(wp as HDC);
+            app.draw_header(wp as HDC);
+            // the card around the list
+            let card = app.list_card.get();
+            if card.right > card.left {
+                let p = app.pal();
+                app.fill_round(wp as HDC, card, app.s(12), p.field, Some(p.line));
+            }
+            app.draw_panel(wp as HDC);
             let c = app.ctl.get();
             for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
                 if fr.right > fr.left {
                     let p = app.pal();
                     let focused = GetFocus() == edit;
                     let fill = CreateSolidBrush(p.field);
-                    let pen = CreatePen(PS_SOLID, 1, if focused { p.sel_bg } else { p.border });
+                    let pen = CreatePen(PS_SOLID, 1, if focused { p.sel_line } else { p.border });
                     let (ob, op) = (SelectObject(wp as HDC, fill as HGDIOBJ), SelectObject(wp as HDC, pen as HGDIOBJ));
                     let e = app.s(8);
                     RoundRect(wp as HDC, fr.left, fr.top, fr.right, fr.bottom, e, e);
@@ -2346,24 +2452,14 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
             }
             app.draw_progress(wp as HDC);
-            app.draw_tabs(wp as HDC);
             1
         }
         WM_LBUTTONDOWN => {
             // a click in the frame but outside the edit still focuses the edit
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-            match app.tab_at(x, y) {
-                Some(Some(name)) => {
-                    app.select_tab(&name);
-                    return 0;
-                }
-                Some(None) => {
-                    if let Some(name) = app.new_tab() {
-                        app.select_tab(&name);
-                    }
-                    return 0;
-                }
-                None => {}
+            if let Some((_, s)) = app.side_at(x, y) {
+                app.side_click(s);
+                return 0;
             }
             let c = app.ctl.get();
             for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
@@ -2372,6 +2468,22 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
             }
             0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            app.side_mouse(x, y);
+            0
+        }
+        WM_MOUSELEAVE => {
+            app.side_mouse(-1, -1);
+            0
+        }
+        WM_CTLCOLORSTATIC if lp as HWND == app.notes_edit.get() => {
+            // the read-only notes box: panel colours
+            let p = app.pal();
+            SetTextColor(wp as HDC, mix(p.fg, p.field, 0.1));
+            SetBkColor(wp as HDC, p.field);
+            app.brushes.get().field as LRESULT
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let p = app.pal();
@@ -2413,7 +2525,7 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let screen = pt;
                 ScreenToClient(hwnd, &mut pt);
-                if let Some(Some(name)) = app.tab_at(pt.x, pt.y) {
+                if let Some((_, Side::Tab(name))) = app.side_at(pt.x, pt.y) {
                     app.tab_menu(&name, screen.x, screen.y);
                     return 0;
                 }
@@ -2438,9 +2550,18 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_SETCURSOR => {
             // hand cursor over the rename pencil, like a link
             let pc = app.pencil.get();
-            if (!pc.is_null() && wp as HWND == pc) || wp as HWND == GetDlgItem(hwnd, ID_THEME) {
+            if !pc.is_null() && wp as HWND == pc {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 return 1;
+            }
+            if wp as HWND == hwnd && (lp & 0xFFFF) as u32 == HTCLIENT {
+                let mut pt: POINT = std::mem::zeroed();
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+                if app.side_at(pt.x, pt.y).is_some() {
+                    SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                    return 1;
+                }
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }

@@ -1,23 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Follows the phone: this light version, or the dark one in values-night. -->
+    <!-- Follows the phone: this light version, or the dark one in values-night. Deep navy bars,
+         magenta accents (marigold in the dark themes). -->
     <style name="AppTheme" parent="android:Theme.Material.Light.DarkActionBar">
-        <item name="android:colorPrimary">#2F6FBF</item>
-        <item name="android:colorPrimaryDark">#1F4F8F</item>
-        <item name="android:colorAccent">#2F6FBF</item>
+        <item name="android:colorPrimary">#0F1A33</item>
+        <item name="android:colorPrimaryDark">#0F1A33</item>
+        <item name="android:colorAccent">#C2185B</item>
+        <item name="android:windowBackground">#F5F6F9</item>
     </style>
 
     <!-- Picked in Settings > Theme -->
     <style name="AppTheme.Light" parent="android:Theme.Material.Light.DarkActionBar">
-        <item name="android:colorPrimary">#2F6FBF</item>
-        <item name="android:colorPrimaryDark">#1F4F8F</item>
-        <item name="android:colorAccent">#2F6FBF</item>
+        <item name="android:colorPrimary">#0F1A33</item>
+        <item name="android:colorPrimaryDark">#0F1A33</item>
+        <item name="android:colorAccent">#C2185B</item>
+        <item name="android:windowBackground">#F5F6F9</item>
     </style>
 
     <style name="AppTheme.Dark" parent="android:Theme.Material">
-        <item name="android:colorPrimary">#2B2D31</item>
-        <item name="android:colorPrimaryDark">#202124</item>
-        <item name="android:colorAccent">#4DA3FF</item>
+        <item name="android:colorPrimary">#0A1020</item>
+        <item name="android:colorPrimaryDark">#0A1020</item>
+        <item name="android:colorAccent">#FFB627</item>
         <item name="android:windowBackground">@color/dark_bg</item>
         <item name="android:colorBackground">@color/dark_bg</item>
     </style>
@@ -26,7 +29,7 @@
     <style name="AppTheme.Black" parent="android:Theme.Material">
         <item name="android:colorPrimary">#000000</item>
         <item name="android:colorPrimaryDark">#000000</item>
-        <item name="android:colorAccent">#4DA3FF</item>
+        <item name="android:colorAccent">#FFB627</item>
         <item name="android:windowBackground">#000000</item>
         <item name="android:colorBackground">#000000</item>
         <item name="android:colorBackgroundFloating">#0D0D0D</item>
@@ -36,7 +39,7 @@
     </style>
 
     <style name="BlackDialog" parent="android:Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#4DA3FF</item>
+        <item name="android:colorAccent">#FFB627</item>
         <item name="android:colorBackground">#000000</item>
         <item name="android:colorBackgroundFloating">#000000</item>
         <item name="android:windowBackground">@drawable/black_dialog</item>
