@@ -13,7 +13,7 @@ use reporoost_core::*;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 const HTTP_CLASS: &str = "io/github/aregar/reporoost/Http";
 
@@ -28,6 +28,22 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// ETags and answers of the release lookups (reporoost-core cache.rs), shared by every call and
+/// thread; loaded with the list, saved when a check finishes.
+static CACHE: RwLock<Option<Arc<HttpCache>>> = RwLock::new(None);
+
+fn cache() -> Arc<HttpCache> {
+    if let Some(c) = CACHE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return c.clone();
+    }
+    let mut w = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    w.get_or_insert_with(|| Arc::new(HttpCache::new())).clone()
+}
+
+fn cache_file(list: &std::path::Path) -> PathBuf {
+    list.with_file_name("http-cache.json")
+}
 
 fn lock() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -70,28 +86,46 @@ struct Resp {
 struct JavaNet<'a, 'e> {
     env: RefCell<&'a mut JNIEnv<'e>>,
     rate: Cell<i64>, // -1 = unknown
+    /// When the API limit resets (Unix seconds); 0 = unknown.
+    reset_at: Cell<i64>,
+    cache: Arc<HttpCache>,
 }
 
 impl<'a, 'e> JavaNet<'a, 'e> {
     fn new(env: &'a mut JNIEnv<'e>) -> Self {
-        JavaNet { env: RefCell::new(env), rate: Cell::new(-1) }
+        JavaNet { env: RefCell::new(env), rate: Cell::new(-1), reset_at: Cell::new(0), cache: cache() }
     }
 
-    /// `Http.request(method, url, headers)` returns {status, rateRemaining, rateReset, body}; status
-    /// -1 means the server could not be reached, and body is then the reason.
-    fn request(&self, method: &str, url: &str, headers: &str) -> Result<Resp, GitHubError> {
+    /// A GET through the ETag cache (If-None-Match; a 304 gives back the remembered body as a 200).
+    fn get(&self, url: &str, headers: &str) -> Result<Resp, GitHubError> {
+        let mut h = headers.to_string();
+        if let Some(tag) = self.cache.etag(url) {
+            h.push_str(&format!("If-None-Match: {}\n", tag));
+        }
+        let (mut r, etag) = self.request_full("GET", url, &h, "")?;
+        let (status, body) = self.cache.finish(url, r.status, etag.as_deref(), std::mem::take(&mut r.body));
+        r.status = status;
+        r.body = body;
+        Ok(r)
+    }
+
+    /// `Http.request(method, url, headers, body)` returns {status, rateRemaining, rateReset, body,
+    /// etag, rateResetEpoch}; status -1 means the server could not be reached, and body is then the
+    /// reason. Gives the response and its ETag header.
+    fn request_full(&self, method: &str, url: &str, headers: &str, body: &str) -> Result<(Resp, Option<String>), GitHubError> {
         let mut guard = self.env.borrow_mut();
         let env: &mut JNIEnv = &mut guard;
         let r: jni::errors::Result<Vec<String>> = env.with_local_frame(16, |env| {
             let m = env.new_string(method)?;
             let u = env.new_string(url)?;
             let h = env.new_string(headers)?;
+            let b = env.new_string(body)?;
             let res = env
                 .call_static_method(
                     HTTP_CLASS,
                     "request",
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
-                    &[JValue::Object(&m), JValue::Object(&u), JValue::Object(&h)],
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
+                    &[JValue::Object(&m), JValue::Object(&u), JValue::Object(&h), JValue::Object(&b)],
                 )?
                 .l()?;
             let arr = JObjectArray::from(res);
@@ -115,7 +149,11 @@ impl<'a, 'e> JavaNet<'a, 'e> {
         if status < 0 {
             return Err(GitHubError::Network(parts[3].clone()));
         }
-        Ok(Resp { status: status as u32, remaining: parts[1].trim().parse().ok(), reset: parts[2].clone(), body: parts[3].clone() })
+        if let Some(t) = parts.get(5).and_then(|t| t.trim().parse::<i64>().ok()) {
+            self.reset_at.set(t);
+        }
+        let etag = parts.get(4).filter(|e| !e.is_empty()).cloned();
+        Ok((Resp { status: status as u32, remaining: parts[1].trim().parse().ok(), reset: parts[2].clone(), body: parts[3].clone() }, etag))
     }
 }
 
@@ -125,7 +163,7 @@ impl Net for JavaNet<'_, '_> {
         if !token.is_empty() {
             headers.push_str(&format!("Authorization: Bearer {}\n", token));
         }
-        let r = self.request("GET", &format!("https://api.github.com{}", path), &headers)?;
+        let r = self.get(&format!("https://api.github.com{}", path), &headers)?;
         if let Some(n) = r.remaining {
             self.rate.set(n);
         }
@@ -145,7 +183,7 @@ impl Net for JavaNet<'_, '_> {
 
     fn feed_get(&self, owner: &str, repo: &str) -> Result<String, GitHubError> {
         let url = format!("https://github.com/{}/{}/releases.atom", owner, repo);
-        let r = self.request("GET", &url, "Accept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\n")?;
+        let r = self.get(&url, "Accept: application/atom+xml, application/xml;q=0.9, */*;q=0.8\n")?;
         match r.status {
             200..=299 => Ok(r.body),
             404 => Err(GitHubError::not_found()),
@@ -159,7 +197,7 @@ impl Net for JavaNet<'_, '_> {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err(GitHubError::Other("Not a valid web address.".into()));
         }
-        let r = self.request("GET", url, "Accept: application/json\n")?;
+        let r = self.get(url, "Accept: application/json\n")?;
         match r.status {
             200..=299 => serde_json::from_str(&r.body)
                 .map_err(|_| GitHubError::Other("Unexpected answer (not JSON). This does not look like a GitLab or Gitea/Forgejo server.".into())),
@@ -177,6 +215,29 @@ impl Net for JavaNet<'_, '_> {
     fn rate_remaining(&self) -> Option<i64> {
         let v = self.rate.get();
         if v < 0 { None } else { Some(v) }
+    }
+
+    fn rate_reset(&self) -> Option<i64> {
+        let v = self.reset_at.get();
+        if v <= 0 { None } else { Some(v) }
+    }
+
+    fn api_post(&self, path: &str, token: &str, body: &str) -> Result<Value, GitHubError> {
+        if token.is_empty() {
+            return Err(GitHubError::Other("GraphQL needs a token.".into()));
+        }
+        let headers = format!("Accept: application/json\nContent-Type: application/json\nAuthorization: Bearer {}\n", token);
+        let (r, _) = self.request_full("POST", &format!("https://api.github.com{}", path), &headers, body)?;
+        if let Some(n) = r.remaining {
+            self.rate.set(n);
+        }
+        match r.status {
+            200..=299 => serde_json::from_str(&r.body).map_err(|_| GitHubError::Other("Unexpected response from GitHub.".into())),
+            403 | 429 if r.remaining == Some(0) => Err(GitHubError::RateLimit("GitHub GraphQL rate limit reached.".into())),
+            401 => Err(GitHubError::Other("GitHub rejected the token (401). Check it in Settings.".into())),
+            s if s >= 500 => Err(GitHubError::server_down(s)),
+            s => Err(GitHubError::Other(format!("GitHub returned HTTP {}.", s))),
+        }
     }
 }
 
@@ -201,6 +262,7 @@ fn not_open() -> Value {
 
 fn row(p: &Project, colors: &std::collections::BTreeMap<String, usize>) -> Value {
     json!({
+        "tabName": tab_name_of(p),
         "key": project_key(p),
         "name": star_name(p),
         "title": display_name(p),
@@ -258,6 +320,8 @@ fn open(args: &Value) -> Value {
     };
     // The token lives in Android's private app preferences (set by `setToken`), never in the file.
     data.settings.token.clear();
+    let loaded = std::fs::read_to_string(cache_file(&path)).map(|t| HttpCache::from_json(&t)).unwrap_or_default();
+    *CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
     *g = Some(State { path, data, read_only });
     json!({ "ok": true, "readOnly": read_only, "message": message })
 }
@@ -273,13 +337,24 @@ fn view(args: &Value) -> Value {
     let d = &st.data;
     let tab = d.settings.tab.as_str();
     let order = sort_order(&d.projects, &d.settings.sort_col, d.settings.sort_asc);
-    let matches = filter_matches_with(&d.projects, s(args, "query"), s(args, "filter"), false, &d.settings.dup_ignored);
-    let rows: Vec<Value> = order.into_iter().filter(|&i| matches[i] && in_tab(&d.projects[i], tab)).map(|i| row(&d.projects[i], &d.settings.tag_colors)).collect();
+    let (query, filter) = (s(args, "query"), s(args, "filter"));
+    let matches = filter_matches_with(&d.projects, query, filter, false, &d.settings.dup_ignored);
+    // "Search all tabs": a search or filter looks in every tab
+    let wide = d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all"));
+    let rows: Vec<Value> = order
+        .into_iter()
+        .filter(|&i| matches[i] && listed_in(&d.projects[i], tab, wide, true))
+        .map(|i| {
+            let mut r = row(&d.projects[i], &d.settings.tag_colors);
+            r["otherTab"] = json!(!in_tab(&d.projects[i], tab));
+            r
+        })
+        .collect();
     let tags: Vec<Value> = all_tags_with_updates(&d.projects).into_iter().map(|(t, n, u)| json!([t, n, u])).collect();
     let stats = tab_stats(&d.projects, &d.settings.tabs);
     let mut tabs = vec![json!({ "name": "", "label": MAIN_TAB, "color": -1, "rgb": MAIN_TAB_COLOR, "count": stats[0].0, "updates": stats[0].1 })];
     for (t, (n, u)) in d.settings.tabs.iter().zip(stats.iter().skip(1)) {
-        tabs.push(json!({ "name": t.name, "label": t.name, "color": t.color, "rgb": tab_rgb(t.color), "count": n, "updates": u }));
+        tabs.push(json!({ "name": t.name, "label": t.name, "color": t.color, "rgb": tab_rgb(t.color), "count": n, "updates": u, "rule": t.tags.join(", ") }));
     }
     let i = if tab.is_empty() { 0 } else { find_tab(&d.settings.tabs, tab).map_or(0, |i| i + 1) };
     json!({
@@ -294,6 +369,8 @@ fn view(args: &Value) -> Value {
         "tags": tags,
         "lastSync": last_sync_label(&d.settings.last_sync),
         "readOnly": st.read_only,
+        "wide": wide,
+        "waiting": d.settings.resume_keys.len(),
     })
 }
 
@@ -383,6 +460,12 @@ fn add(env: &mut JNIEnv, args: &Value) -> Value {
     };
     if !ruled.is_empty() {
         msg.push_str(&format!(" Tagged by your rules: {}.", ruled.join(", ")));
+    }
+    if p.tab.is_none() {
+        if let Some(t) = tab_for_tags(&st.data.settings.tabs, &p) {
+            msg.push_str(&format!(" Moved to the tab {} by its tab rule.", t));
+            p.tab = Some(t);
+        }
     }
     st.data.projects.push(p);
     saved(st, msg)
@@ -476,6 +559,14 @@ fn tab_op(op: &str, args: &Value) -> Value {
             let n = move_to_tab(&mut d.projects, &d.settings.tabs, &keys, name);
             format!("Moved {} to {}.", plural(n, "project"), if name.is_empty() { MAIN_TAB } else { name })
         }
+        "setTabTags" => match set_tab_tags(&mut d.settings.tabs, name, s(args, "text")) {
+            Ok(tags) if tags.is_empty() => format!("The tab {} has no rule now.", name),
+            Ok(tags) => {
+                let n = apply_tab_rules(&mut d.projects, &d.settings.tabs, None);
+                format!("Tab rule saved: projects tagged {} move into {}. {} moved from Main now.", tags.join(", "), name, plural(n, "project"))
+            }
+            Err(e) => return err(e),
+        },
         _ => return err(format!("Unknown operation: {}", op)),
     };
     saved(st, msg)
@@ -500,7 +591,7 @@ fn check_one(env: &mut JNIEnv, args: &Value) -> Value {
     let (latest, error) = match fetch_latest_for(&net, &host, p.kind.as_deref(), &p.owner, &p.repo, &token, p.include_prereleases) {
         Ok(r) => (r, None),
         // a limit for the whole run, not an error of this project
-        Err(GitHubError::RateLimit(m)) => return json!({ "ok": false, "rateLimit": m, "message": m }),
+        Err(GitHubError::RateLimit(m)) => return json!({ "ok": false, "rateLimit": m, "message": m, "resetAt": net.rate_reset().unwrap_or(0) }),
         Err(e) => (None, Some(e.to_string())),
     };
     let mut g = lock();
@@ -512,11 +603,19 @@ fn check_one(env: &mut JNIEnv, args: &Value) -> Value {
         Some(q) => q,
         None => return err("No longer in the list."),
     };
+    let r = record(q, latest, error, s(args, "now"));
+    resume_done(&mut st.data.settings, &[key.to_string()]);
+    r
+}
+
+/// Apply a check result to `q`; the answer for Java.
+fn record(q: &mut Project, latest: Option<Release>, error: Option<String>, now: &str) -> Value {
     let before = q.latest.as_ref().map(|l| l.id.clone());
-    apply_result(q, latest, error, s(args, "now"));
+    apply_result(q, latest, error, now);
     let after = q.latest.as_ref().map(|l| l.id.clone());
     json!({
         "ok": true,
+        "key": project_key(q),
         "update": has_update(q),
         // a release this check found for the first time (for notifications)
         "newRelease": has_update(q) && after != before,
@@ -524,6 +623,92 @@ fn check_one(env: &mut JNIEnv, args: &Value) -> Value {
         "name": display_name(q),
         "release": release_label(q),
     })
+}
+
+/// Check up to GRAPHQL_BATCH GitHub projects (keys separated by newlines) in one GraphQL request.
+/// Needs a token; answers `results` for the ones GraphQL could answer and `rest`, the keys to check
+/// one by one (everything without a token, other hosts, and what GraphQL left out).
+fn check_batch(env: &mut JNIEnv, args: &Value) -> Value {
+    let keys: Vec<String> = s(args, "keys").lines().filter(|k| !k.is_empty()).map(String::from).collect();
+    let (items, token): (Vec<CheckItem>, String) = {
+        let g = lock();
+        let st = match g.as_ref() {
+            Some(st) => st,
+            None => return not_open(),
+        };
+        let items = keys.iter().filter_map(|k| st.data.projects.iter().find(|p| project_key(p) == *k)).map(CheckItem::from_project).collect();
+        (items, st.data.settings.token.trim().to_string())
+    };
+    let github: Vec<&CheckItem> = items.iter().filter(|i| i.is_github()).take(GRAPHQL_BATCH).collect();
+    if token.is_empty() {
+        return json!({ "ok": true, "results": [], "rest": keys, "graphql": false });
+    }
+    if github.is_empty() {
+        return json!({ "ok": true, "results": [], "rest": keys });
+    }
+    let net = JavaNet::new(env);
+    let ask: Vec<(String, String, bool)> = github.iter().map(|i| (i.owner.clone(), i.repo.clone(), i.include_pre)).collect();
+    let answers = match graphql_latest(&net, &ask, &token) {
+        Ok(a) => a,
+        // GraphQL unavailable: everything goes the usual way
+        Err(_) => return json!({ "ok": true, "results": [], "rest": keys, "graphql": false }),
+    };
+    let mut g = lock();
+    let st = match g.as_mut() {
+        Some(st) => st,
+        None => return not_open(),
+    };
+    let now = s(args, "now").to_string();
+    let mut results = Vec::new();
+    let mut done: Vec<String> = Vec::new();
+    for (item, answer) in github.iter().zip(answers) {
+        if let Some(rel) = answer {
+            if let Some(q) = st.data.projects.iter_mut().find(|p| project_key(p) == item.key) {
+                results.push(record(q, Some(rel), None, &now));
+                done.push(item.key.clone());
+            }
+        }
+    }
+    resume_done(&mut st.data.settings, &done);
+    let rest: Vec<String> = keys.into_iter().filter(|k| !done.contains(k)).collect();
+    json!({ "ok": true, "results": results, "rest": rest })
+}
+
+/// The release notes of a project's current release.
+fn notes(env: &mut JNIEnv, args: &Value) -> Value {
+    let (p, token) = {
+        let g = lock();
+        let st = match g.as_ref() {
+            Some(st) => st,
+            None => return not_open(),
+        };
+        match st.data.projects.iter().find(|p| project_key(p) == s(args, "key")) {
+            Some(p) => (p.clone(), st.data.settings.token.trim().to_string()),
+            None => return err("No longer in the list."),
+        }
+    };
+    let net = JavaNet::new(env);
+    match fetch_release_notes(&net, &p, &token) {
+        Ok(n) => json!({ "ok": true, "name": display_name(&p), "title": n.title, "tag": n.tag, "url": n.url, "text": n.display() }),
+        Err(e) => err(format!("Could not read the release notes: {}", e)),
+    }
+}
+
+/// The projects a rate limit left unchecked, when they are due (and the wait is cleared).
+fn take_resume_op() -> Value {
+    let mut g = lock();
+    let st = match g.as_mut() {
+        Some(st) => st,
+        None => return not_open(),
+    };
+    let d = &mut st.data;
+    match take_resume(&mut d.settings, &d.projects, unix_now()) {
+        Some(keys) => {
+            let r = saved(st, String::new());
+            json!({ "ok": r["ok"], "keys": keys })
+        }
+        None => json!({ "ok": true, "keys": [], "resumeAt": d.settings.resume_at }),
+    }
 }
 
 fn finish_check(args: &Value) -> Value {
@@ -535,7 +720,19 @@ fn finish_check(args: &Value) -> Value {
     if b(args, "full") {
         st.data.settings.last_sync = s(args, "now").to_string();
     }
-    saved(st, String::new())
+    // a check stopped by the rate limit: the rest is checked when it resets
+    let unchecked: Vec<String> = s(args, "unchecked").lines().filter(|k| !k.is_empty()).map(String::from).collect();
+    if !unchecked.is_empty() {
+        let reset = args.get("resetAt").and_then(|v| v.as_i64()).filter(|&t| t > 0);
+        plan_resume(&mut st.data.settings, &unchecked, resume_time(reset, unix_now()));
+    }
+    if let Some(c) = CACHE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(text) = c.take_json_if_changed() {
+            let _ = write_atomic(&cache_file(&st.path), &text);
+        }
+    }
+    let r = saved(st, String::new());
+    json!({ "ok": r["ok"], "message": r["message"], "resumeAt": st.data.settings.resume_at, "waiting": st.data.settings.resume_keys.len() })
 }
 
 /// Run `f` on the project with this key and save.
@@ -659,6 +856,7 @@ fn get_settings() -> Value {
                 "sortCol": s.sort_col,
                 "sortAsc": s.sort_asc,
                 "rules": rules_to_text(&s.tag_rules),
+                "searchAllTabs": s.search_all_tabs,
             })
         }
         None => not_open(),
@@ -677,6 +875,9 @@ fn set_settings(args: &Value) -> Value {
     }
     if let Some(v) = args.get("topicsAsTags").and_then(|v| v.as_bool()) {
         s.topics_as_tags = v;
+    }
+    if let Some(v) = args.get("searchAllTabs").and_then(|v| v.as_bool()) {
+        s.search_all_tabs = v;
     }
     if let Some(i) = args.get("updateColor").and_then(|v| v.as_u64()) {
         s.update_color = clean_update_color(UPDATE_COLOR_NAMES.get(i as usize).copied().unwrap_or("")).to_string();
@@ -701,8 +902,11 @@ fn dispatch(env: &mut JNIEnv, op: &str, args: &Value) -> Value {
         "add" => add(env, args),
         "checkKeys" => check_keys(args),
         "reorder" => reorder(args),
-        "selectTab" | "addTab" | "renameTab" | "deleteTab" | "tabColor" | "shiftTab" | "moveToTab" => tab_op(op, args),
+        "selectTab" | "addTab" | "renameTab" | "deleteTab" | "tabColor" | "shiftTab" | "moveToTab" | "setTabTags" => tab_op(op, args),
         "checkOne" => check_one(env, args),
+        "checkBatch" => check_batch(env, args),
+        "takeResume" => take_resume_op(),
+        "notes" => notes(env, args),
         "finishCheck" => finish_check(args),
         "markSeen" => mark_seen(args),
         "remove" => remove(args),
@@ -710,10 +914,20 @@ fn dispatch(env: &mut JNIEnv, op: &str, args: &Value) -> Value {
             p.favorite = !p.favorite;
             if p.favorite { format!("{} added to favorites.", display_name(p)) } else { format!("{} removed from favorites.", display_name(p)) }
         }),
-        "setTags" => with_project(args, |p, _| {
+        "setTags" => with_project(args, |p, settings| {
             let typed = parse_tags(s(args, "text"));
             let shown = p.tags.clone();
-            if apply_tag_edit(p, &shown, &typed) { format!("Tags of {} saved.", display_name(p)) } else { String::new() }
+            if !apply_tag_edit(p, &shown, &typed) {
+                return String::new();
+            }
+            let mut msg = format!("Tags of {} saved.", display_name(p));
+            if p.tab.is_none() {
+                if let Some(t) = tab_for_tags(&settings.tabs, p) {
+                    msg.push_str(&format!(" Moved to the tab {} by its tab rule.", t));
+                    p.tab = Some(t);
+                }
+            }
+            msg
         }),
         "rename" => with_project(args, |p, _| apply_rename(p, s(args, "text")).unwrap_or_default()),
         "import" => import_text(args),

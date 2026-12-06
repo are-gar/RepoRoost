@@ -27,6 +27,7 @@ The same list on your phone, using the same core as the Windows app.
 - **Tabs** as a scrollable row of coloured pills. Tap one to show it, swipe the list sideways for the next, long-press for its menu.
 - **Tap and hold a project to drag it.** A line shows where it will land; drop it on a tab to move it there.
 - **Background checks** (hourly to daily) with a notification for new releases.
+- **Release notes** of the current release, from the project's menu.
 - **Share a link** from your browser to add a project.
 - **Light, Dark and Black (OLED)** themes, or follow the system.
 - *Import* a list exported from Windows (or *Export* one back), with tags, colours, rules and tabs. Merge or Replace.
@@ -50,6 +51,12 @@ To install, download `RepoRoost-Android-<version>.apk` from [Releases](https://g
 
 ## 🐓 What RepoRoost adds
 
+### 🐣 Fast checks that go easy on the rate limit
+- **With a token, GitHub projects are checked 50 at a time** through GitHub's GraphQL API: a list of 500 takes about ten requests instead of five hundred.
+- Everything else is checked **several projects at once**.
+- Every answer is remembered with its ETag. The next check asks "changed since?", and GitHub answers *Not modified* for free (no rate-limit cost), so checking an unchanged list costs almost nothing.
+- If the rate limit runs out anyway, the projects that were not reached are **checked automatically once it resets**. Windows uses a timer, and Android a one-off background job.
+
 ### 🐔 Tags you can actually manage
 Give projects your own tags, shown as coloured pills (12 colours). Click a pill to show only that tag; right-click it to recolour it, take it off that project, or open **Tag settings**.
 
@@ -60,9 +67,13 @@ Renaming or deleting a tag in *every* project lives in its own window, so a slip
 <p align="center"><img src="docs/screenshots/tag-settings.png" width="460" alt="The Tag settings window: every tag with its project count, and buttons Rename for all projects and Delete from all projects"></p>
 
 ### 🐣 Tabs
-Group projects into your own tabs (Games, Tools, Work...) with a colour each. New projects land in the built-in **Main** tab; move one into a tab of yours (right-click > *Move to tab*) and it leaves Main, so every project is in exactly one tab. *Check for updates* checks just the tab you're on (right-click Main > *Check all projects* checks every tab), and each tab shows how many updates it has. Right-click a tab to check it, rename it, recolour it, move it or delete it (its projects go back to Main). Projects added while a tab is shown go into that tab.
+Group projects into your own tabs (Games, Tools, Work...) with a colour each. New projects land in the built-in **Main** tab; move one into a tab of yours (right-click > *Move to tab*) and it leaves Main, so every project is in exactly one tab. *Check for updates* checks just the tab you're on (right-click Main > *Check all projects* checks every tab), and each tab shows how many updates it has. Right-click a tab to check it, rename it, recolour it, give it a rule, move it or delete it (its projects go back to Main). Projects added while a tab is shown go into that tab.
 
-<p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab: Check this tab, Rename, Color, Move left, Move right, Delete tab, New tab"></p>
+**Tab rules** move projects for you. Give the Games tab the rule `Emulators, Games`, and any project in Main that gets one of those tags moves into Games. That covers tags from *Edit tags*, auto-tag rules, adding, star sync and import. A project you put somewhere yourself stays where it is.
+
+**Show > Search all tabs** makes a search or Show filter look in every tab, not just the one shown. The Repository column then names each project's tab (`owner/repo · in Games`), so *Possible duplicates* can pair a project in Main with one in another tab.
+
+<p align="center"><img src="docs/screenshots/tab-menu.png" width="620" alt="Right-clicking the Games tab: Check this tab, Rename, Color with a swatch for each colour, Tab rule, Move left, Move right, Delete tab, New tab"></p>
 
 ### 🥚 Auto-tag rules
 Write one rule per line, `Tags: words`, and every project you add or star-sync is tagged for you. Words match whole words in any case, and `recomp*` matches the start of a word. *Apply to all projects...* previews what would change first. Rules only ever add tags.
@@ -79,10 +90,18 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 
 ![The Possible duplicates view on the Games tab: azahar-emu/azahar and SapphireRhodonite/azahar listed together](docs/screenshots/duplicates.png)
 
+### 🐤 Release notes
+Right-click a project > **Release notes...** shows the notes of its current release as plain text, with the downloads and their sizes, and a button that opens the release page. They are read when you ask (when the API limit has run out, GitHub's release feed supplies them). The Android app has the same thing in each project's menu.
+
+<p align="center"><img src="docs/screenshots/release-notes.png" width="560" alt="The Release notes window for a release: the notes as plain text with headings and bullets, a list of downloads with sizes, and Open release page and Close buttons"></p>
+
+### 🪺 Runs quietly in the background
+Settings > **Check every project for updates while running** (every hour up to once a day) and **Keep running in the notification area when closed**. Closing or minimizing the window then leaves a small hen in the notification area. Click it to bring the window back; right-click it to check now or exit. New releases found by a scheduled check, or while the window is hidden, pop up as a notification; click it to see them.
+
 ### 🐥 Two-way GitHub stars
 *Sync stars* pulls in everything a GitHub account has starred. With **Two-way sync** on, adding a GitHub project stars it on your account and removing one unstars it; *Star hand-added projects...* catches up the ones you added before. Settings spells out what each mode does and which token it needs.
 
-<p align="center"><img src="docs/screenshots/settings.png" width="460" alt="The Settings window: GitHub token, Sync stars username, the GitHub stars mode with an explanation of Read only and Two-way sync, and the Tag rules and Tag settings buttons"></p>
+<p align="center"><img src="docs/screenshots/settings.png" width="460" alt="The Settings window: GitHub token, Sync stars username, the GitHub stars mode with an explanation of Read only and Two-way sync, checking while running, keeping running in the notification area, and the Tag rules and Tag settings buttons"></p>
 
 ### 🪺 Safer by default
 - The optional GitHub token is **stored encrypted** for your Windows account, never as plain text, and never exported.
@@ -102,11 +121,13 @@ While a check or star sync runs, the bottom bar shows how far it has got, the pr
 - *Mark as seen* clears the highlight once you've dealt with it.
 - Right-click > *Check selected* re-checks just the rows you picked.
 - If a repository is deleted or made private, the row shows *Not found (deleted or private)*, keeps its last known release, and recovers on its own if the repository returns. A server error shows *Server down (HTTP 5xx). Try later.*
-- If GitHub's rate limit runs out mid-check, the check stops cleanly and the status bar says how many projects were skipped and when the limit resets. A token raises the limit.
+- If GitHub's rate limit runs out mid-check, the check stops cleanly, and the status bar says how many projects were left and when they will be checked: automatically, once the limit resets. A token raises the limit, and with one, GitHub projects are checked 50 at a time.
+- After a check, the status bar says how many answers came through GraphQL and how many were *unchanged since the last check* (answered from the ETag cache at no rate-limit cost).
+- Right-click > *Release notes...* shows the notes of the current release.
 
 **Finding things**
 - Type in the filter box (**Ctrl+F**) to narrow the list. Every word must match the name, repository, source or a tag; `tag:name` matches one tag exactly. **Esc** clears it.
-- *Show:* narrows by status: All, ★ Favorites, Updates available, Errors, Up to date, No releases, Possible duplicates, or a single tag (with project and update counts).
+- *Show:* narrows by status: All, ★ Favorites, Updates available, Errors, Up to date, No releases, Possible duplicates, or a single tag (with project and update counts). *Search all tabs* (at the bottom of that menu) makes the search and the filter look in every tab.
 - The *Search: All / Tags* button switches to tag-only search: separate several tags with commas, and pick from the drop-down of matching tags.
 - Click any column header to sort; click again to reverse.
 
@@ -142,7 +163,7 @@ The app only reads release information. It never downloads or installs anything.
 | Rename the selected project | **F2** (**Enter** saves, **Esc** cancels) |
 | Edit tags of the selection | **Ctrl+T** |
 | Next / previous tab | **Ctrl+Tab** / **Ctrl+Shift+Tab** |
-| Tab menu (check, rename, colour, move, delete) | Right-click a tab |
+| Tab menu (check, rename, colour, tab rule, move, delete) | Right-click a tab |
 | Open the release page | Double-click any column except Project and Tags |
 | Remove the selection | **Delete** (asks first) |
 | Row menu | Right-click a row (it gets selected if it wasn't) |
@@ -156,7 +177,8 @@ With a filter on, only the visible rows can be selected, so *Remove* and *Mark a
 
 - Everything lives in `projects.json` next to the exe (or in `%APPDATA%\GitHubReleaseTracker` if that folder is read-only; the folder kept its old name so existing lists are found). Upgrading from GitHub Release Tracker: put `RepoRoost.exe` next to your `projects.json` and everything carries over, the saved token included. Portable: copy the folder and your list comes with it.
 - To reset the window position, close the app and delete the `"window"` entry under `"settings"`.
-- **The GitHub token is optional.** Releases are read from GitHub's public feed without one. A token raises the rate limit and lets *Sync stars* read your own stars (private ones included) with the username left blank. It is stored encrypted with Windows DPAPI as `token_protected`, can only be decrypted by your Windows account on your PC, and is only ever sent to `github.com`. A plain-text token from an older version is encrypted on first start. A read-only, public-repositories token is enough, unless you turn on two-way GitHub stars: then add **Account permissions > Starring: Read and write** (stars are changed with `PUT` / `DELETE /user/starred/<owner>/<repo>`, the only requests the app sends that change anything).
+- Answers to release lookups are remembered with their ETags in `reporoost-cache.json` next to `projects.json` (about 1-2 MB for 500 projects). Deleting it is harmless: the next check simply asks for everything again.
+- **The GitHub token is optional.** Releases are read from GitHub's public feed without one. A token makes checks faster (GraphQL, 50 projects per request), raises the rate limit and lets *Sync stars* read your own stars (private ones included) with the username left blank. It is stored encrypted with Windows DPAPI as `token_protected`, can only be decrypted by your Windows account on your PC, and is only ever sent to `github.com`. A plain-text token from an older version is encrypted on first start. A read-only, public-repositories token is enough, unless you turn on two-way GitHub stars: then add **Account permissions > Starring: Read and write** (stars are changed with `PUT` / `DELETE /user/starred/<owner>/<repo>`, the only requests the app sends that change anything).
 - Other hosts are read through their public APIs (GitLab `/api/v4/projects/<path>/releases`; Gitea, Forgejo and Codeberg `/api/v1/repos/<owner>/<repo>/releases`). Draft and "upcoming" releases are skipped. For an unknown server the app tries the Gitea / Forgejo API, then GitLab's. GitLab has no pre-release marker.
 - Servers with a certificate Windows doesn't trust are refused; certificate checks are never turned off. `http://` is used only if you type it.
 - Links stored in your data are only opened if they point at the project's own host.
@@ -192,14 +214,18 @@ The first build creates a signing key in `android\signing\`. **Keep a backup of 
 | `core/src/tags.rs` | Tag logic: cleaning, search, rename / delete, colours, pill layout |
 | `core/src/rules.rs` | Auto-tag rule format and matching |
 | `core/src/dupes.rs` | Duplicate detection, merging and rename following |
-| `core/src/tabs.rs` | Tabs: add / rename / delete / colour, moving projects, import merging |
+| `core/src/tabs.rs` | Tabs: add / rename / delete / colour, tab rules, moving projects, import merging |
+| `core/src/check.rs` | The check engine: GraphQL batches, parallel workers, resuming after the rate limit, schedule times |
+| `core/src/cache.rs`, `core/src/notes.rs` | The ETag cache (conditional requests); release notes as plain text |
 | `core/src/tests.rs` | Unit tests for all of the above |
-| `src/ui.rs`, `src/ui/tags.rs`, `src/ui/tabs.rs`, `src/dialogs.rs` | The Win32 windows (`tabs.rs`: the tab strip) |
+| `src/ui.rs`, `src/ui/*.rs`, `src/dialogs.rs` | The Win32 windows: `jobs.rs` checks and star sync, `tray.rs` the notification-area icon and schedule, `tabs.rs` the tab strip, `tags.rs` tag pills, `draw.rs` owner-drawn parts, `files.rs` import / export |
 | `src/http.rs`, `src/winutil.rs` | HTTPS through WinHTTP; Windows helpers including token encryption |
 | `android/rust`, `android/app`, `android/build.ps1` | The Android app: JNI bridge to the core, Java screens, APK build script |
 | `app.rc`, `app.manifest`, `icon.ico`, `build.rs` | Icon, version info and manifest |
 | `docs/` | The icon at full size (`icon.png`, 1024 px) and the README screenshots (Windows and Android) |
-| `build.bat`, `tools/release-notes.ps1`, `.github/workflows/build.yml` | Local build, release notes, cloud build |
+| `build.bat`, `tools/release-notes.ps1` | Local build and release notes |
+| `.github/workflows/ci.yml`, `build.yml` | CI on every push (core tests, Windows exe, Android APK); a manual cloud build |
+| `tools/win-test.ps1`, `tools/Shot.cs`, `tools/android-test.sh` | Test and screenshot helpers: drive the Windows app with window messages and PrintWindow (never simulated input), and the emulator with adb |
 | `build-android.bat` | Android build (calls `android/build.ps1`) |
 
 ## 🥚 License

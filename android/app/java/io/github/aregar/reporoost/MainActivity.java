@@ -5,15 +5,10 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.Point;
-import android.graphics.RectF;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -23,7 +18,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -45,7 +39,6 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -77,10 +70,10 @@ public class MainActivity extends Activity {
 
     private static final int REQ_IMPORT = 1;
     private static final int REQ_EXPORT = 2;
-    private static final int REQ_NOTIFY = 3;
+    static final int REQ_NOTIFY = 3;
     private static final int MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
-    private static final int M_ADD = 1, M_CHECK = 2, M_SEEN_ALL = 3, M_SORT = 4, M_IMPORT = 5, M_EXPORT = 6, M_SETTINGS = 7, M_ABOUT = 8;
+    private static final int M_ADD = 1, M_CHECK = 2, M_SEEN_ALL = 3, M_SORT = 4, M_IMPORT = 5, M_EXPORT = 6, M_SETTINGS = 7, M_ABOUT = 8, M_ALLTABS = 9;
 
     /** The status filters of reporoost-core (STATUS_FILTERS), plus "No tags". Tags are added after them. */
     private static final String[][] FILTERS = {
@@ -103,8 +96,6 @@ public class MainActivity extends Activity {
         {0xd8f5dd, 0x1b1b1b}, {0xfff3cd, 0x1b1b1b}, {0xdbeafe, 0x1b1b1b}, {0xd3f3ef, 0x1b1b1b}, {0xebe3fb, 0x1b1b1b},
         {0xfbe0ef, 0x1b1b1b}, {0xfde4d0, 0x1b1b1b}, {0xfbdcdf, 0x1b1b1b}, {0xe6e8eb, 0x1b1b1b},
     };
-    private static final String[] INTERVAL_TEXT = {"Off", "Every hour", "Every 3 hours", "Every 6 hours", "Every 12 hours", "Once a day"};
-    private static final int[] INTERVAL_HOURS = {0, 1, 3, 6, 12, 24};
 
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -262,11 +253,11 @@ public class MainActivity extends Activity {
         getActionBar().setDisplayShowHomeEnabled(true);
     }
 
-    private void loadSettings() {
+    void loadSettings() {
         updateColor = Core.run("getSettings", null).optInt("updateColor", 0);
     }
 
-    private int dp(float v) {
+    int dp(float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
@@ -418,7 +409,7 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------------------
     // The list
     // -------------------------------------------------------------------------
-    private void refresh() {
+    void refresh() {
         JSONObject v = Core.run("view", Core.args("query", search.getText().toString(), "filter", filter));
         JSONArray rows = v.optJSONArray("rows");
         List<JSONObject> list = new ArrayList<>();
@@ -450,11 +441,17 @@ public class MainActivity extends Activity {
         }
         if (!busy) {
             String summary = (tabs.length() <= 1 ? "" : (currentTab.isEmpty() ? "Main" : currentTab) + ": ") + total + (total == 1 ? " project" : " projects");
-            if (list.size() != total) {
+            if (v.optBoolean("wide")) {
+                summary = list.size() + " of " + v.optInt("allTotal") + " projects (all tabs)";
+            } else if (list.size() != total) {
                 summary = list.size() + " of " + summary;
             }
             int updates = v.optInt("updates");
             summary += " · " + updates + (updates == 1 ? " update" : " updates") + " · " + v.optString("lastSync");
+            int waiting = v.optInt("waiting");
+            if (waiting > 0) {
+                summary += " · " + waiting + " wait for the rate limit";
+            }
             if (v.optBoolean("readOnly")) {
                 summary += " · read-only";
             }
@@ -590,7 +587,15 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
-        String[] items = {"Check this tab", "Rename\u2026", "Color\u2026", "Move left", "Move right", "Delete tab\u2026"};
+        String rule = "";
+        for (int i = 0; i < tabs.length(); i++) {
+            if (tabs.optJSONObject(i).optString("name").equalsIgnoreCase(name)) {
+                rule = tabs.optJSONObject(i).optString("rule");
+            }
+        }
+        final String ruleNow = rule;
+        String[] items = {"Check this tab", "Rename\u2026", "Color\u2026", rule.isEmpty() ? "Tab rule\u2026" : "Tab rule: " + rule + "\u2026",
+                "Move left", "Move right", "Delete tab\u2026"};
         new AlertDialog.Builder(this)
                 .setTitle(name)
                 .setItems(items, (d, which) -> {
@@ -616,8 +621,11 @@ public class MainActivity extends Activity {
                             showTabColors(name);
                             break;
                         case 3:
+                            Dialogs.showTabRule(this, name, ruleNow);
+                            break;
                         case 4:
-                            Core.run("shiftTab", Core.args("name", name, "delta", which == 3 ? -1 : 1));
+                        case 5:
+                            Core.run("shiftTab", Core.args("name", name, "delta", which == 4 ? -1 : 1));
                             refresh();
                             break;
                         default:
@@ -695,7 +703,7 @@ public class MainActivity extends Activity {
         dragTab = r.optString("tab");
         row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         ClipData clip = ClipData.newPlainText("RepoRoost project", dragKey);
-        if (!row.startDragAndDrop(clip, new NameShadow(row, r.optString("title")), dragKey, 0)) {
+        if (!row.startDragAndDrop(clip, new DragViews.NameShadow(row, r.optString("title"), dark), dragKey, 0)) {
             dragKey = null;
             return;
         }
@@ -733,9 +741,9 @@ public class MainActivity extends Activity {
         int n = adapter.getCount();
         Drawable line = null;
         if (dragKey != null && pos == dropIndex) {
-            line = new DropLine(false);
+            line = new DragViews.DropLine(false, dark, dp(4));
         } else if (dragKey != null && pos == n - 1 && dropIndex == n) {
-            line = new DropLine(true);
+            line = new DragViews.DropLine(true, dark, dp(4));
         }
         row.setForeground(line);
         row.setAlpha(key.equals(dragKey) ? 0.35f : 1f);
@@ -824,62 +832,6 @@ public class MainActivity extends Activity {
                     return true;
             }
         });
-    }
-
-    /** What follows the finger while dragging: a small pill with the project's name, held above the
-     *  fingertip so the row or tab under the finger stays visible. */
-    private final class NameShadow extends View.DragShadowBuilder {
-        private final String text;
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int w, h, lift;
-
-        NameShadow(View row, String title) {
-            super(row);
-            text = title.length() > 32 ? title.substring(0, 31) + "\u2026" : title;
-            fill.setColor(dark ? 0xf04da3ff : 0xf02f6fbf);
-            ink.setColor(0xffffffff);
-            ink.setTextSize(dp(15));
-            ink.setTypeface(Typeface.DEFAULT_BOLD);
-            w = (int) ink.measureText(text) + dp(32);
-            h = dp(40);
-            lift = dp(28);
-        }
-
-        @Override
-        public void onProvideShadowMetrics(Point size, Point touch) {
-            size.set(w, h + lift);
-            touch.set(w / 2, h + lift); // the finger sits under the pill
-        }
-
-        @Override
-        public void onDrawShadow(Canvas c) {
-            c.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, fill);
-            Paint.FontMetrics fm = ink.getFontMetrics();
-            c.drawText(text, dp(16), h / 2f - (fm.ascent + fm.descent) / 2f, ink);
-        }
-    }
-
-    /** The line that shows where a dragged project would land. */
-    private final class DropLine extends Drawable {
-        private final boolean bottom;
-        private final Paint paint = new Paint();
-
-        DropLine(boolean bottom) {
-            this.bottom = bottom;
-            paint.setColor(dark ? 0xff4da3ff : 0xff2f6fbf);
-        }
-
-        @Override
-        public void draw(Canvas c) {
-            Rect r = getBounds();
-            int h = dp(4);
-            c.drawRect(r.left, bottom ? r.bottom - h : r.top, r.right, bottom ? r.bottom : r.top + h, paint);
-        }
-
-        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter cf) { paint.setColorFilter(cf); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private void fillFilter(JSONArray tags) {
@@ -987,6 +939,9 @@ public class MainActivity extends Activity {
             }
             h.statusText.setTextColor(statusColor);
             String sub = r.optString("repo") + " · " + r.optString("source");
+            if (r.optBoolean("otherTab")) {
+                sub = "in " + r.optString("tabName") + " · " + sub;
+            }
             String pub = r.optString("published");
             if (!pub.equals("-")) {
                 sub += " · " + pub;
@@ -1040,6 +995,7 @@ public class MainActivity extends Activity {
         m.add(0, M_CHECK, 1, "Check for updates").setIcon(R.drawable.ic_refresh).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         m.add(0, M_SEEN_ALL, 2, "Mark all as seen");
         m.add(0, M_SORT, 3, "Sort by…");
+        m.add(0, M_ALLTABS, 3, "Search all tabs").setCheckable(true).setChecked(Core.run("getSettings", null).optBoolean("searchAllTabs"));
         m.add(0, M_IMPORT, 4, "Import…");
         m.add(0, M_EXPORT, 5, "Export…");
         m.add(0, M_SETTINGS, 6, "Settings");
@@ -1078,8 +1034,16 @@ public class MainActivity extends Activity {
                         () -> show(Core.run("markSeen", Core.args("keys", ""))));
                 return true;
             case M_SORT:
-                showSortDialog();
+                Dialogs.showSort(this);
                 return true;
+            case M_ALLTABS: {
+                boolean on = !item.isChecked();
+                item.setChecked(on);
+                Core.run("setSettings", Core.args("searchAllTabs", on));
+                message = on ? "Search all tabs: a search or filter now looks in every tab." : "A search or filter looks in the tab shown.";
+                refresh();
+                return true;
+            }
             case M_IMPORT:
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT);
                 return true;
@@ -1092,10 +1056,10 @@ public class MainActivity extends Activity {
                         .putExtra(Intent.EXTRA_TITLE, "reporoost-export-" + Core.now().substring(0, 10) + ".json"), REQ_EXPORT);
                 return true;
             case M_SETTINGS:
-                showSettingsDialog();
+                Dialogs.showSettings(this);
                 return true;
             case M_ABOUT:
-                showAbout();
+                Dialogs.showAbout(this);
                 return true;
             default:
                 return super.onOptionsItemSelected(item);
@@ -1115,7 +1079,7 @@ public class MainActivity extends Activity {
     }
 
     /** Show an operation's message (if any) and refresh the list. */
-    private void show(JSONObject r) {
+    void show(JSONObject r) {
         message = r.optString("message");
         if (!r.optBoolean("ok") && !message.isEmpty()) {
             alert("RepoRoost", message);
@@ -1240,6 +1204,10 @@ public class MainActivity extends Activity {
         List<Runnable> actions = new ArrayList<>();
         labels.add("Open release page");
         actions.add(() -> openUrl(r.optString("releaseUrl")));
+        if (!r.optString("release").equals("-")) {
+            labels.add("Release notes\u2026");
+            actions.add(() -> showNotes(key));
+        }
         labels.add("Open repository");
         actions.add(() -> openUrl(r.optString("repoUrl")));
         if (r.optBoolean("update")) {
@@ -1278,6 +1246,24 @@ public class MainActivity extends Activity {
         d.show();
     }
 
+    /** Read the release notes in the background (not on bg: a check may be running there) and show them. */
+    private void showNotes(String key) {
+        toast("Reading the release notes\u2026");
+        new Thread(() -> {
+            JSONObject n = Core.run("notes", Core.args("key", key));
+            ui.post(() -> {
+                if (isDestroyed()) {
+                    return;
+                }
+                if (n.optBoolean("ok")) {
+                    Dialogs.showNotes(this, n);
+                } else {
+                    alert("Release notes", n.optString("message"));
+                }
+            });
+        }, "RepoRoost notes").start();
+    }
+
     private void showTagsDialog(JSONObject r) {
         JSONArray tags = r.optJSONArray("tags");
         StringBuilder s = new StringBuilder();
@@ -1311,126 +1297,6 @@ public class MainActivity extends Activity {
                 .setView(padded(input))
                 .setPositiveButton("Save", (dlg, w) -> show(Core.run("rename", Core.args("key", r.optString("key"), "text", input.getText().toString()))))
                 .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showSortDialog() {
-        final String[] labels = {"Updates first, then A-Z", "Name A-Z", "Newest release first", "Status", "My order (tap and hold a project to drag it)"};
-        final String[] cols = {"", "name", "published", "status", "manual"};
-        final boolean[] asc = {true, true, false, true, true};
-        JSONObject s = Core.run("getSettings", null);
-        int sel = 0;
-        for (int i = 0; i < cols.length; i++) {
-            if (cols[i].equals(s.optString("sortCol")) && (i == 0 || asc[i] == s.optBoolean("sortAsc", true))) {
-                sel = i;
-            }
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Sort by")
-                .setSingleChoiceItems(labels, sel, (dlg, which) -> {
-                    dlg.dismiss();
-                    Core.run("setSettings", Core.args("sortCol", cols[which], "sortAsc", asc[which]));
-                    refresh();
-                })
-                .show();
-    }
-
-    private void showSettingsDialog() {
-        JSONObject s = Core.run("getSettings", null);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(24), dp(8), dp(24), 0);
-
-        box.addView(label("GitHub token (optional)"));
-        EditText token = new EditText(this);
-        token.setSingleLine(true);
-        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setHint("ghp_… or github_pat_…");
-        token.setText(Core.prefs(this).getString("token", ""));
-        box.addView(token);
-        box.addView(note("Raises GitHub's limit from 60 to 5,000 checks an hour. A token without any scopes is enough. "
-                + "It is kept in this app's private storage and never exported."));
-
-        CheckBox onLaunch = new CheckBox(this);
-        onLaunch.setText("Check for updates when the app opens");
-        onLaunch.setChecked(s.optBoolean("checkOnLaunch", true));
-        box.addView(onLaunch);
-        CheckBox topics = new CheckBox(this);
-        topics.setText("Give new projects their topics as tags");
-        topics.setChecked(s.optBoolean("topicsAsTags"));
-        box.addView(topics);
-
-        box.addView(label("Check in the background"));
-        Spinner interval = spinner(INTERVAL_TEXT);
-        int hours = Core.prefs(this).getInt("interval", 0);
-        for (int i = 0; i < INTERVAL_HOURS.length; i++) {
-            if (INTERVAL_HOURS[i] == hours) {
-                interval.setSelection(i);
-            }
-        }
-        box.addView(interval);
-        box.addView(note("Sends a notification when new releases are found. Android decides the exact time, to save battery."));
-
-        box.addView(label("Theme"));
-        Spinner theme = spinner(THEME_TEXT);
-        String themeNow = Core.prefs(this).getString("theme", "system");
-        for (int i = 0; i < THEME_VALUES.length; i++) {
-            if (THEME_VALUES[i].equals(themeNow)) {
-                theme.setSelection(i);
-            }
-        }
-        box.addView(theme);
-
-        box.addView(label("Highlight colour for updates"));
-        JSONArray names = s.optJSONArray("updateColorNames");
-        String[] colorNames = new String[names == null ? 0 : names.length()];
-        for (int i = 0; i < colorNames.length; i++) {
-            colorNames[i] = names.optString(i);
-        }
-        Spinner color = spinner(colorNames);
-        color.setSelection(Math.min(s.optInt("updateColor"), Math.max(colorNames.length - 1, 0)));
-        box.addView(color);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Settings")
-                .setView(scroll(box))
-                .setPositiveButton("Save", (dlg, w) -> {
-                    int h = INTERVAL_HOURS[interval.getSelectedItemPosition()];
-                    Core.prefs(this).edit().putString("token", token.getText().toString().trim()).putInt("interval", h).apply();
-                    Core.run("setToken", Core.args("token", token.getText().toString().trim()));
-                    show(Core.run("setSettings", Core.args("checkOnLaunch", onLaunch.isChecked(), "topicsAsTags", topics.isChecked(),
-                            "updateColor", color.getSelectedItemPosition())));
-                    CheckJob.schedule(this, h);
-                    if (h > 0 && Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
-                    }
-                    loadSettings();
-                    String newTheme = THEME_VALUES[theme.getSelectedItemPosition()];
-                    if (!newTheme.equals(themeNow)) {
-                        Core.prefs(this).edit().putString("theme", newTheme).apply();
-                        recreate(); // the new theme applies when the screen is rebuilt
-                        return;
-                    }
-                    refresh();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showAbout() {
-        JSONObject a = Core.run("about", null);
-        TextView t = new TextView(this);
-        t.setText(a.optString("name") + " " + a.optString("version") + " for Android\n\n"
-                + "New releases from the projects you follow: GitHub, GitLab, Codeberg, Gitea, Forgejo and self-hosted servers.\n\n"
-                + "A fork of GitHub Release Tracker by santosasarno-code.\n\n" + a.optString("url"));
-        t.setPadding(dp(24), dp(16), dp(24), 0);
-        t.setTextIsSelectable(true);
-        new AlertDialog.Builder(this)
-                .setTitle("About")
-                .setView(t)
-                .setPositiveButton("OK", null)
-                .setNeutralButton("Website", (dlg, w) -> openUrl(a.optString("url")))
                 .show();
     }
 
@@ -1552,7 +1418,7 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------------------
     // Small helpers
     // -------------------------------------------------------------------------
-    private void openUrl(String url) {
+    void openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException e) {
@@ -1575,20 +1441,20 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private View padded(View v) {
+    View padded(View v) {
         LinearLayout box = new LinearLayout(this);
         box.setPadding(dp(20), dp(4), dp(20), 0);
         box.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return box;
     }
 
-    private ScrollView scroll(View v) {
+    ScrollView scroll(View v) {
         ScrollView s = new ScrollView(this);
         s.addView(v);
         return s;
     }
 
-    private TextView label(String text) {
+    TextView label(String text) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(14);
@@ -1597,7 +1463,7 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private TextView note(String text) {
+    TextView note(String text) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(12);
@@ -1606,7 +1472,7 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private Spinner spinner(String[] items) {
+    Spinner spinner(String[] items) {
         Spinner sp = new Spinner(this);
         ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
         a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);

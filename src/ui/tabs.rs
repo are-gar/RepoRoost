@@ -221,7 +221,9 @@ impl App {
                 add(menu, C_RENAME, "Rename...", 0);
                 let colors = CreatePopupMenu();
                 for (i, c) in TAG_COLOR_NAMES.iter().enumerate() {
-                    add(colors, C_COLOR + i as u32, c, if i == color { MF_CHECKED } else { 0 });
+                    // the swatch takes the check mark's place, so the current colour says so in words
+                    let label = if i == color { format!("{} (current)", c) } else { c.to_string() };
+                    add(colors, C_COLOR + i as u32, &label, if i == color { MF_CHECKED } else { 0 });
                     // a swatch of the tab's own (deep) shade
                     let bmp = self.swatch_rgb(hex(tab_rgb(i)));
                     if !bmp.is_null() {

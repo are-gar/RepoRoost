@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.3.0] - 2026-12-06
+
+### Faster checks, lighter on the rate limit
+- **GraphQL batches:** with a token, GitHub projects are asked for 50 at a time through GitHub's GraphQL API. A list of 500 takes about ten requests. Anything GraphQL can't answer the way the usual lookup would (renamed or missing repositories, tags without releases) is checked the usual way, so the results are the same either way.
+- **Several at once:** everything else is checked by six requests at a time instead of one after another.
+- **Conditional requests:** every release lookup is remembered with its ETag (in `reporoost-cache.json` next to `projects.json`, trimmed to the fields the lookup reads). The next check sends the ETag back; GitHub answers *304 Not Modified* without counting it against the rate limit. The status bar says how many answers were unchanged and how many came through GraphQL.
+- **Resume after the rate limit:** a check that hits the limit remembers the projects it did not reach and checks them automatically when the limit resets (also after a restart). New settings fields: `resume_keys`, `resume_at`.
+
+### Running in the background
+- Settings > **Check every project for updates while running** (Off, every hour, 3, 6 or 12 hours, once a day) and **Keep running in the notification area when closed**. With the second, closing or minimizing hides the window; the notification-area icon brings it back (click) or offers *Check all projects* and *Exit* (right click).
+- New releases found by a scheduled check or a resume, or while the window is hidden, are announced with a notification; clicking it shows the updates. New settings fields: `check_every`, `tray`.
+
+### Tabs
+- **Tab rules:** right-click a tab > *Tab rule...*: projects in Main that get one of the rule's tags (Edit tags, auto-tag rules, adding, star sync, import) move into that tab. Saving a rule applies it to Main right away. Projects put in a tab by hand stay there. The rule is stored with the tab (`"tags"`), exported and merged with it.
+- **Show > Search all tabs:** a search or Show filter looks in every tab; the Repository column names the tab of projects from other tabs, and *Possible duplicates* pairs projects across tabs. Remembered (`search_all_tabs`).
+- The tab *Color* menu shows a swatch for each colour.
+
+### Also
+- **Release notes:** right-click a project > *Release notes...* shows the current release's notes as plain text (Markdown and HTML cleaned up), with its downloads and sizes. Read on demand; when the API is rate-limited the release feed supplies them.
+- With *Sync stars and check on launch* off, the status line now says what is in the list instead of "Add a project to get started."
+- The token note in Settings explains what a token adds (GraphQL, the higher limit).
+- Code: `core/src/check.rs`, `cache.rs` and `notes.rs` (shared with Android, 11 new tests, 95 in all); `src/ui.rs` split into `ui/jobs.rs`, `ui/tray.rs`, `ui/draw.rs` and `ui/files.rs`.
+- CI (`.github/workflows/ci.yml`) runs the core tests and builds the Windows exe and the Android APK on every push and pull request.
+- Test helpers committed: `tools/win-test.ps1` with `tools/Shot.cs` (window messages and PrintWindow only), and `tools/android-test.sh` (adb).
+
+## [Android 1.2.0] - 2026-12-06
+
+- **Faster checks:** with a token, GitHub projects are checked 50 at a time through GraphQL; the rest four at a time; every lookup sends the ETag of the last answer (unchanged answers cost no rate limit).
+- **Resume after the rate limit:** the projects a check could not reach are checked by a one-off background job once the limit resets; the status line says when.
+- **Release notes** in each project's menu.
+- **Tab rules** (long-press a tab > *Tab rule...*) and **Search all tabs** (menu), as on Windows; rows from another tab say which tab they are in.
+- Code: the Settings, Sort, About, Release notes and Tab rule dialogs moved to `Dialogs.java`, drag-and-drop drawing to `DragViews.java`.
+
 ## [1.2.0] - 2026-12-05
 
 ### Main tab

@@ -26,10 +26,12 @@ final class Http {
 
     /**
      * @param headers "Name: value" lines separated by \n
-     * @return {status, rateRemaining, rateReset (local HH:mm), body}; status "-1" = the server
-     *     could not be reached, body is then the reason
+     * @param body sent with the request when not empty (GraphQL POST), as UTF-8
+     * @return {status, rateRemaining, rateReset (local HH:mm), body, etag, rateReset (Unix seconds)};
+     *     status "-1" = the server could not be reached, body is then the reason. A 304 (Not
+     *     Modified, the answer to If-None-Match) comes back as 304 with an empty body.
      */
-    static String[] request(String method, String url, String headers) {
+    static String[] request(String method, String url, String headers, String body) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
@@ -37,11 +39,20 @@ final class Http {
             c.setConnectTimeout(15000);
             c.setReadTimeout(15000);
             c.setInstanceFollowRedirects(true);
+            c.setUseCaches(false); // conditional requests are handled by the core's own cache
             c.setRequestProperty("User-Agent", "RepoRoost");
             for (String line : headers.split("\n")) {
                 int i = line.indexOf(':');
                 if (i > 0) {
                     c.setRequestProperty(line.substring(0, i).trim(), line.substring(i + 1).trim());
+                }
+            }
+            if (body != null && !body.isEmpty()) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(bytes.length);
+                try (java.io.OutputStream out = c.getOutputStream()) {
+                    out.write(bytes);
                 }
             }
             int status = c.getResponseCode();
@@ -56,12 +67,14 @@ final class Http {
                     // no reset time then
                 }
             }
-            InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
-            String body = in == null ? "" : read(in);
-            if (body == null) {
+            String etag = c.getHeaderField("ETag");
+            InputStream in = status == 304 ? null : status >= 400 ? c.getErrorStream() : c.getInputStream();
+            String text = in == null ? "" : read(in);
+            if (text == null) {
                 return fail("The server's answer was too large.");
             }
-            return new String[] {String.valueOf(status), remaining == null ? "" : remaining, resetText, body};
+            return new String[] {String.valueOf(status), remaining == null ? "" : remaining, resetText, text,
+                    etag == null ? "" : etag, reset == null ? "" : reset.trim()};
         } catch (SocketTimeoutException e) {
             return fail("Network error: the request timed out.");
         } catch (UnknownHostException e) {
@@ -78,7 +91,7 @@ final class Http {
     }
 
     private static String[] fail(String why) {
-        return new String[] {"-1", "", "", why};
+        return new String[] {"-1", "", "", why, "", ""};
     }
 
     /** The body as UTF-8 text, or null if it is larger than MAX_BODY. */

@@ -8,3 +8,5 @@ projects.json.tmp
 android/build/
 # The Android signing key: never commit it, but keep a backup (updates need the same key).
 android/signing/
+reporoost-cache.json
+reporoost-cache.json.tmp

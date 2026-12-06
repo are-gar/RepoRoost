@@ -12,11 +12,19 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 
+import org.json.JSONArray;
+
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Background update check (Settings > Check in the background), with a notification for new releases. */
+/**
+ * Background update check (Settings > Check in the background), with a notification for new
+ * releases; and a one-off job that checks the projects a rate limit left out, once it has reset.
+ */
 public class CheckJob extends JobService {
     private static final int JOB_ID = 1;
+    private static final int RESUME_JOB_ID = 2;
     private static final int NOTIFICATION_ID = 1;
     static final String CHANNEL = "updates";
 
@@ -40,15 +48,47 @@ public class CheckJob extends JobService {
         js.schedule(job);
     }
 
+    /** Check the projects the rate limit left out at {@code atSeconds} (Unix time), or soon after. */
+    static void scheduleResume(Context ctx, long atSeconds) {
+        JobScheduler js = ctx.getSystemService(JobScheduler.class);
+        if (js == null) {
+            return;
+        }
+        long delay = Math.max(0, atSeconds * 1000 - System.currentTimeMillis());
+        JobInfo job = new JobInfo.Builder(RESUME_JOB_ID, new ComponentName(ctx, CheckJob.class))
+                .setMinimumLatency(delay)
+                .setOverrideDeadline(delay + 15 * 60_000L)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPersisted(true)
+                .build();
+        js.schedule(job);
+    }
+
     @Override
     public boolean onStartJob(JobParameters params) {
+        boolean resume = params.getJobId() == RESUME_JOB_ID;
         if (!Checker.running.compareAndSet(false, true)) {
+            if (resume) {
+                scheduleResume(this, System.currentTimeMillis() / 1000 + 120); // after the running check
+            }
             return false; // the window is checking right now
         }
         cancel.set(false);
         new Thread(() -> {
             try {
-                Checker.Result r = Checker.run(this, null, null, null, cancel);
+                List<String> keys = null;
+                if (resume) {
+                    Core.open(this);
+                    JSONArray a = Core.run("takeResume", null).optJSONArray("keys");
+                    if (a == null || a.length() == 0) {
+                        return; // nothing waits any more (checked meanwhile)
+                    }
+                    keys = new ArrayList<>();
+                    for (int i = 0; i < a.length(); i++) {
+                        keys.add(a.optString(i));
+                    }
+                }
+                Checker.Result r = Checker.run(this, keys, keys == null ? null : "", null, cancel);
                 if (!r.newReleases.isEmpty()) {
                     notify(this, r);
                 }

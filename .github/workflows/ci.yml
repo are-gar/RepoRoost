@@ -1,0 +1,84 @@
+name: CI
+
+# Every push and pull request: the core's tests, the Windows exe, and the Android APK (built
+# exactly as android/build.ps1 builds it locally, without Gradle). Nothing is released from here.
+on:
+  push:
+    branches: [main, starred-sync]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Test the logic (reporoost-core)
+        run: cargo test -p reporoost-core --locked
+      - name: Check the Android bridge compiles
+        run: cargo check -p reporoost-android --locked
+
+  windows:
+    name: Windows exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $size = (Get-Item target/release/RepoRoost.exe).Length
+          Write-Host "RepoRoost.exe: $size bytes"
+          if ($size -lt 100000) { throw "exe is suspiciously small" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RepoRoost-windows-ci
+          path: target/release/RepoRoost.exe
+          retention-days: 14
+
+  android:
+    name: Android APK
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Rust toolchain and Android targets
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Android SDK packages
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_SDK_ROOT
+          $sdkmanager = Get-ChildItem "$sdk\cmdline-tools" -Recurse -Filter sdkmanager.bat | Select-Object -First 1
+          Write-Host "SDK: $sdk  sdkmanager: $($sdkmanager.FullName)"
+          "y`ny`ny`ny`ny`ny`n" | & $sdkmanager.FullName --sdk_root=$sdk "platforms;android-34" "build-tools;34.0.0" | Out-Null
+      - name: Build the APK (android/build.ps1)
+        shell: pwsh
+        # No signing key on CI: build.ps1 creates a throwaway one, so this APK is for testing only;
+        # releases are signed locally with the real key (android/signing, never committed).
+        run: ./android/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RepoRoost-android-ci
+          path: dist/RepoRoost-Android-*.apk
+          retention-days: 14
