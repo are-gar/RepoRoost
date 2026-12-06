@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.1] - 2026-12-06
 
 ### Fixed
 - Windows: moving the mouse over the sidebar no longer makes it flicker. The window now draws off-screen and copies the result in one go, and hovering repaints only the two rows that change.

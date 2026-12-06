@@ -7,7 +7,7 @@ default-members = [".", "core"]
 # The Windows app's version (also the core's, and the Git tag v<version>). The Android app has its
 # own, in android/rust/Cargo.toml.
 [workspace.package]
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 
 # The Windows app. The platform-neutral logic lives in core/ (crate reporoost-core).
