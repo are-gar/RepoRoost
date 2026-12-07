@@ -1,6 +1,8 @@
 # Changelog
 
-## [Android Unreleased]
+## [Android 1.5.0] - 2026-12-07
+
+Android only; Windows stays at 1.5.0.
 
 ### Landscape and handhelds (Retroid Pocket, AYN Odin)
 - **Landscape layout**: on a screen held sideways (at least 480 dp wide) the tabs move into a navy sidebar on the left, like the Windows app: the rooster with *Add*, *Check for updates* and the menu at the top, then *New releases*, the tabs and *+ New tab*, and the status line at the bottom (six lines at most; tap it for the whole text). The app bar is hidden and the tags sit at the end of the owner/repo line, so the list keeps the height. Turning the screen switches layouts on the spot and keeps the search, the scroll position, a running check and an open project.
