@@ -44,4 +44,10 @@
         <item name="android:colorBackgroundFloating">#000000</item>
         <item name="android:windowBackground">@drawable/black_dialog</item>
     </style>
+
+    <!-- The details sheet in landscape (MainActivity.showSheet): in from the right -->
+    <style name="SideSheetAnim">
+        <item name="android:windowEnterAnimation">@anim/side_in</item>
+        <item name="android:windowExitAnimation">@anim/side_out</item>
+    </style>
 </resources>

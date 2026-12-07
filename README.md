@@ -31,6 +31,7 @@ The same list on your phone, using the same core as the Windows app.
 - **Release notes** of the current release, in the details sheet (read on request without a token).
 - **Share a link** from your browser to add a project.
 - **Light, Dark and Black (OLED)** themes, or follow the system.
+- **Landscape and handhelds** such as Retroid Pocket and AYN Odin: held sideways, the tabs sit in a sidebar beside the list and the details open from the right. It works with a **controller or D-pad**: A opens, B goes back, L1 / R1 switch tabs, X checks, Y searches, Start opens the menu, and holding A on a project moves it.
 - *Import* a list exported from Windows (or *Export* one back), with tags, colours, rules and tabs. Merge or Replace.
 
 <table>

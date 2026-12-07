@@ -16,7 +16,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -29,6 +31,7 @@ import android.util.TypedValue;
 import android.view.DragEvent;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Menu;
@@ -123,9 +126,20 @@ public class MainActivity extends Activity {
     private int allUpdates;
     private boolean hasToken;
     private int updateColor;
-    /** The tab strip under the search bar, and the tabs it shows (from the last refresh; Main first). */
+    /** The tab strip under the search bar (or the sidebar in landscape), and the tabs it shows (from
+     *  the last refresh; Main first). tabScroll is a HorizontalScrollView, or a ScrollView in landscape. */
     private LinearLayout tabBox;
-    private HorizontalScrollView tabScroll;
+    private ViewGroup tabScroll;
+    /**
+     * Landscape (handhelds such as Retroid Pocket and AYN Odin, a phone on its side): the tabs and the
+     * status line in a navy sidebar beside the list, and the details sheet from the right edge.
+     */
+    private boolean side;
+    /** The details sheet shown, and its project (reopened in the other layout when the screen turns). */
+    private android.app.Dialog sheet;
+    private JSONObject sheetRow;
+    /** In landscape the app bar is hidden; its buttons sit at the top of the sidebar. */
+    private android.widget.ImageView sideAdd, sideCheck, sideMore;
     private JSONArray tabs = new JSONArray();
     private String currentTab = "";
 
@@ -286,26 +300,190 @@ public class MainActivity extends Activity {
         return d;
     }
 
-    private void buildLayout() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(look.page);
+    /** The focus outline (D-pad / controller): marigold in the dark themes, magenta in light. */
+    GradientDrawable ring(float radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.TRANSPARENT);
+        d.setStroke(dp(3), dark ? look.accent : look.badge);
+        d.setCornerRadius(dp(radius));
+        return d;
+    }
 
-        // tabs on the navy band under the app bar: "New releases", then the tabs (tap = show,
-        // long-press = menu, swipe the list = next/previous)
-        tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        tabScroll.setBackgroundColor(look.bar);
+    /**
+     * A scroll view can take the focus itself (with a D-pad, when nothing in it does yet); Android then
+     * shades all of it grey. The buttons inside have their own outline, so no shade.
+     */
+    static void noFocusShade(View v) {
+        v.setDefaultFocusHighlightEnabled(false);
+    }
+
+    /**
+     * Make a tappable view reachable with a D-pad or controller (Retroid Pocket, AYN Odin) and draw
+     * an outline (colour 0 = the usual one) while it has the focus. Touch is unchanged. Call it
+     * after setBackground: the outline is drawn over the background, not as a foreground, because a
+     * single-line TextView with centred text is scrolled sideways and a foreground scrolls with it.
+     */
+    void focusRing(View v, float radius, int color) {
+        v.setFocusable(true);
+        GradientDrawable r = ring(radius);
+        if (color != 0) {
+            r.setStroke(dp(3), color);
+        }
+        Drawable base = v.getBackground();
+        StateListDrawable bg = new StateListDrawable();
+        if (base == null) {
+            bg.addState(new int[] {android.R.attr.state_focused}, r);
+            bg.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+        } else {
+            Drawable.ConstantState cs = base.getConstantState();
+            Drawable copy = cs == null ? base : cs.newDrawable().mutate();
+            bg.addState(new int[] {android.R.attr.state_focused}, new android.graphics.drawable.LayerDrawable(new Drawable[] {copy, r}));
+            bg.addState(new int[0], base);
+        }
+        v.setBackground(bg);
+    }
+
+    /** A white icon button at the top of the sidebar (landscape). */
+    private android.widget.ImageView sideIcon(LinearLayout into, int icon, String label, View.OnClickListener click) {
+        android.widget.ImageView v = new android.widget.ImageView(this);
+        v.setImageResource(icon);
+        v.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        v.setContentDescription(label);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_pressed}, round(0x33ffffff, 0, 20));
+        bg.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+        v.setBackground(bg);
+        focusRing(v, 20, look.barFg);
+        v.setOnClickListener(click);
+        into.addView(v, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        return v;
+    }
+
+    /** The app bar's overflow menu, from the sidebar's menu button (or Start on a controller). */
+    private void showSideMenu(View anchor) {
+        android.widget.PopupMenu pm = new android.widget.PopupMenu(this, anchor);
+        addMenuItems(pm.getMenu());
+        pm.setOnMenuItemClickListener(this::onOptionsItemSelected);
+        pm.show();
+    }
+
+    /** Landscape with room for a sidebar: the side layout (see {@link #side}). */
+    private static boolean sideLayout(Configuration c) {
+        return c.orientation == Configuration.ORIENTATION_LANDSCAPE && c.screenWidthDp >= 480;
+    }
+
+    /** The screen turned (the activity is not recreated: configChanges): switch layouts, keep the state. */
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (sideLayout(c) == side || search == null) {
+            return;
+        }
+        if (dragKey != null) {
+            endDrag();
+        }
+        String query = search.getText().toString();
+        int first = listView.getFirstVisiblePosition();
+        View top = listView.getChildAt(0);
+        int offset = top == null ? 0 : top.getTop();
+        CharSequence statusText = status.getText();
+        int shown = progress.getVisibility();
+        boolean indeterminate = progress.isIndeterminate();
+        int max = progress.getMax(), done = progress.getProgress();
+        boolean hadFocus = !listView.isInTouchMode();
+        JSONObject open = sheet != null && sheet.isShowing() ? sheetRow : null;
+        if (open != null) {
+            sheet.dismiss();
+        }
+        buildLayout();
+        search.setText(query);
+        ui.removeCallbacks(refreshSoon);
+        refresh();
+        progress.setVisibility(shown);
+        progress.setIndeterminate(indeterminate);
+        progress.setMax(max);
+        progress.setProgress(done);
+        if (busy) {
+            status.setText(statusText);
+        }
+        listView.setSelectionFromTop(first, offset);
+        if (hadFocus) {
+            listView.requestFocus(); // a controller user goes on in the list, not in the search box
+        }
+        if (open != null) {
+            showSheet(open);
+        }
+    }
+
+    private void buildLayout() {
+        side = sideLayout(getResources().getConfiguration());
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(side ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        root.setBackgroundColor(look.page);
+        // the search bar, status line (portrait), progress and list go here: root, or the right column
+        LinearLayout main = root;
+        LinearLayout sideBar = null;
+
         tabBox = new LinearLayout(this);
-        tabBox.setOrientation(LinearLayout.HORIZONTAL);
-        tabBox.setPadding(dp(12), dp(2), dp(12), dp(12));
-        tabScroll.addView(tabBox);
-        root.addView(tabScroll);
+        if (side) {
+            // landscape: a navy sidebar like the Windows app's: New releases, the tabs, "+", and at
+            // the bottom the status line; the list keeps the whole height on the right
+            sideBar = new LinearLayout(this);
+            sideBar.setOrientation(LinearLayout.VERTICAL);
+            sideBar.setBackgroundColor(look.bar);
+            // the app bar's place: the rooster, then Add, Check for updates and the menu
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(dp(14), dp(8), dp(6), dp(2));
+            android.widget.ImageView logo = new android.widget.ImageView(this);
+            logo.setImageResource(R.drawable.logo);
+            logo.setContentDescription("RepoRoost");
+            head.addView(logo, new LinearLayout.LayoutParams(dp(30), dp(30)));
+            head.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+            sideAdd = sideIcon(head, R.drawable.ic_add, "Add project", v -> showAddDialog(""));
+            sideCheck = sideIcon(head, R.drawable.ic_refresh, "Check for updates", v -> checkOrStop());
+            sideMore = sideIcon(head, R.drawable.ic_more, "More options", this::showSideMenu);
+            sideBar.addView(head);
+            ScrollView sc = new ScrollView(this);
+            noFocusShade(sc);
+            sc.setVerticalScrollBarEnabled(false);
+            tabBox.setOrientation(LinearLayout.VERTICAL);
+            tabBox.setPadding(dp(10), dp(6), dp(10), dp(4));
+            sc.addView(tabBox);
+            tabScroll = sc;
+            sideBar.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            int width = Math.min(220, Math.max(160, getResources().getConfiguration().screenWidthDp * 3 / 10));
+            root.addView(sideBar, new LinearLayout.LayoutParams(dp(width), ViewGroup.LayoutParams.MATCH_PARENT));
+            main = new LinearLayout(this);
+            main.setOrientation(LinearLayout.VERTICAL);
+            root.addView(main, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            // tabs on the navy band under the app bar: "New releases", then the tabs (tap = show,
+            // long-press = menu, swipe the list = next/previous)
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            noFocusShade(hs);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.setBackgroundColor(look.bar);
+            tabBox.setOrientation(LinearLayout.HORIZONTAL);
+            tabBox.setPadding(dp(12), dp(2), dp(12), dp(12));
+            hs.addView(tabBox);
+            tabScroll = hs;
+            root.addView(hs);
+            sideAdd = sideCheck = sideMore = null;
+        }
+        if (getActionBar() != null) {
+            if (side) {
+                getActionBar().hide(); // its height goes to the list
+            } else {
+                getActionBar().show();
+            }
+        }
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(12), dp(12), dp(4));
+        bar.setPadding(dp(12), dp(side ? 8 : 12), dp(12), dp(side ? 8 : 4));
         search = new EditText(this);
         search.setHint("Search (tag:name, no:tags)");
         search.setSingleLine(true);
@@ -340,17 +518,37 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(140), dp(42));
         fp.setMarginStart(dp(8));
         bar.addView(filterSpin, fp);
-        root.addView(bar);
+        main.addView(bar);
 
         status = new TextView(this);
-        status.setPadding(dp(16), dp(4), dp(16), dp(8));
-        status.setTextSize(13);
-        status.setTextColor(subColor());
-        root.addView(status);
+        if (sideBar != null) {
+            View line = new View(this);
+            line.setBackgroundColor(0x1affffff);
+            sideBar.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            status.setPadding(dp(14), dp(8), dp(14), dp(12));
+            status.setTextSize(12);
+            status.setTextColor(look.barMuted);
+            // a long message (the rate limit, an import) must not squeeze the tabs: six lines, and
+            // the whole text on a tap (or A)
+            status.setMaxLines(6);
+            status.setEllipsize(TextUtils.TruncateAt.END);
+            focusRing(status, 8, look.barFg);
+            status.setOnClickListener(v -> {
+                if (status.getLayout() != null && status.getLayout().getEllipsisCount(status.getLineCount() - 1) > 0) {
+                    alert("Status", status.getText().toString());
+                }
+            });
+            sideBar.addView(status);
+        } else {
+            status.setPadding(dp(16), dp(4), dp(16), dp(8));
+            status.setTextSize(13);
+            status.setTextColor(subColor());
+            main.addView(status);
+        }
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setVisibility(View.GONE);
-        root.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        main.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
 
         ListView list = new ListView(this);
         listView = list;
@@ -359,10 +557,21 @@ public class MainActivity extends Activity {
         list.setDividerHeight(1);
         list.setAdapter(adapter);
         list.setDrawSelectorOnTop(true);
+        // with a D-pad or controller: a ring round the selected row (touch: a light press shade)
+        StateListDrawable selector = new StateListDrawable();
+        selector.addState(new int[] {android.R.attr.state_pressed}, new ColorDrawable(dark ? 0x22ffffff : 0x14000000));
+        selector.addState(new int[] {android.R.attr.state_focused}, ring(0));
+        selector.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+        list.setSelector(selector);
         list.setOnItemClickListener((parent, view, pos, id) -> showSheet(adapter.rows.get(pos)));
-        // tap and hold: drag the project to a new place in the list, or onto a tab
+        // tap and hold: drag the project to a new place in the list, or onto a tab; drag and drop
+        // needs a finger, so a long press of A (D-pad centre) opens a menu with Move up / down instead
         list.setOnItemLongClickListener((parent, view, pos, id) -> {
-            startRowDrag(view, adapter.rows.get(pos));
+            if (list.isInTouchMode()) {
+                startRowDrag(view, adapter.rows.get(pos));
+            } else {
+                showRowMenu(pos);
+            }
             return true;
         });
         list.setOnDragListener((v, e) -> {
@@ -438,7 +647,7 @@ public class MainActivity extends Activity {
                 startCheck(null, false);
             }
         });
-        root.addView(pull, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        main.addView(pull, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
     }
 
@@ -501,7 +710,8 @@ public class MainActivity extends Activity {
             if (v.optBoolean("readOnly")) {
                 summary += " · read-only";
             }
-            status.setText(message.isEmpty() ? summary : message + "\n" + summary);
+            // the sidebar (landscape) cuts long text: the short summary first there
+            status.setText(message.isEmpty() ? summary : side ? summary + "\n" + message : message + "\n" + summary);
         }
     }
 
@@ -510,10 +720,14 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------------------
     private void fillTabs(JSONArray list) {
         tabs = list;
+        // a controller user keeps the focus on the same pill when the band is rebuilt
+        View had = tabBox.findFocus();
+        Object focusTag = had == null ? null : had.getTag();
         tabBox.removeAllViews();
         View selected = null;
         // "New releases": every project with an update, from every tab
         TextView news = tabPill("\u2193  New releases", allUpdates, allNew, 0);
+        news.setTag("\u0000new");
         news.setOnClickListener(v -> {
             allNew = !allNew;
             message = "";
@@ -527,6 +741,7 @@ public class MainActivity extends Activity {
             // the tab shown is marigold; the others sit on the navy band with their colour as a dot
             int dot = name.isEmpty() ? 0xffc9d6db : 0xff000000 | t.optInt("rgb", 0x4A5568);
             TextView pill = tabPill(t.optString("label"), t.optInt("updates"), on, dot);
+            pill.setTag(name);
             pill.setOnClickListener(v -> {
                 if (allNew) {
                     allNew = false;
@@ -547,13 +762,21 @@ public class MainActivity extends Activity {
                 selected = pill;
             }
         }
-        TextView plus = tabPill(list.length() <= 1 ? "+  New tab" : "+", 0, false, 0);
+        TextView plus = tabPill(list.length() <= 1 || side ? "+  New tab" : "+", 0, false, 0);
+        plus.setTag("\u0000plus");
         plus.setOnClickListener(v -> newTab(null));
         acceptDrops(plus, null);
         tabBox.addView(plus);
+        if (focusTag != null) {
+            for (int i = 0; i < tabBox.getChildCount(); i++) {
+                if (focusTag.equals(tabBox.getChildAt(i).getTag())) {
+                    tabBox.getChildAt(i).requestFocus();
+                }
+            }
+        }
         if (selected != null) {
             View sel = selected;
-            tabScroll.post(() -> tabScroll.requestChildRectangleOnScreen(tabBox, new android.graphics.Rect(sel.getLeft(), 0, sel.getRight(), sel.getHeight()), false));
+            tabScroll.post(() -> tabScroll.requestChildRectangleOnScreen(tabBox, new android.graphics.Rect(sel.getLeft(), sel.getTop(), sel.getRight(), sel.getBottom()), false));
         }
     }
 
@@ -580,8 +803,17 @@ public class MainActivity extends Activity {
         v.setGravity(Gravity.CENTER_VERTICAL);
         v.setPadding(dp(14), 0, dp(14), 0);
         v.setBackground(round(on ? look.accent : 0x1affffff, 0, 17));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        lp.setMarginEnd(dp(8));
+        focusRing(v, 17, look.barFg); // white: it shows on the marigold pill and on the navy band
+        LinearLayout.LayoutParams lp;
+        if (side) {
+            // the sidebar: full-width rows
+            v.setEllipsize(TextUtils.TruncateAt.END);
+            lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+            lp.bottomMargin = dp(6);
+        } else {
+            lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            lp.setMarginEnd(dp(8));
+        }
         v.setLayoutParams(lp);
         return v;
     }
@@ -593,6 +825,7 @@ public class MainActivity extends Activity {
         v.setTextSize(14);
         v.setTextColor(0xffffffff);
         v.setBackground(round(fill, 0, 16));
+        focusRing(v, 16, 0);
         return v;
     }
 
@@ -618,6 +851,101 @@ public class MainActivity extends Activity {
             }
         }
         selectTab(tabs.optJSONObject(((i + step) % n + n) % n).optString("name"));
+    }
+
+    /** L1 / R1 on a controller: the previous / next pill of the band, New releases included. */
+    private void cyclePill(int step) {
+        int n = tabs.length() + 1; // New releases, then the tabs
+        int i = 0;
+        if (!allNew) {
+            for (int k = 0; k < tabs.length(); k++) {
+                if (tabs.optJSONObject(k).optString("name").equalsIgnoreCase(currentTab)) {
+                    i = k + 1;
+                }
+            }
+        }
+        int next = ((i + step) % n + n) % n;
+        message = "";
+        if (next == 0) {
+            allNew = true;
+            refresh();
+            return;
+        }
+        String name = tabs.optJSONObject(next - 1).optString("name");
+        allNew = false;
+        if (name.equalsIgnoreCase(currentTab)) {
+            refresh();
+        } else {
+            selectTab(name);
+        }
+    }
+
+    /**
+     * Controller buttons (Retroid Pocket, AYN Odin and other handhelds). A, B and the D-pad already
+     * work through Android (A = select, B = back, the stick moves like the D-pad); these add
+     * L1 / R1 = previous / next tab, X = check for updates (or stop), Y = search, Start = menu.
+     */
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (dragKey == null) {
+            switch (code) {
+                case KeyEvent.KEYCODE_BUTTON_L1:
+                case KeyEvent.KEYCODE_BUTTON_R1:
+                    cyclePill(code == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1);
+                    return true;
+                case KeyEvent.KEYCODE_BUTTON_X:
+                    checkOrStop();
+                    return true;
+                case KeyEvent.KEYCODE_BUTTON_Y:
+                    search.requestFocus();
+                    return true;
+                case KeyEvent.KEYCODE_BUTTON_START:
+                    if (sideMore != null) {
+                        showSideMenu(sideMore);
+                    } else {
+                        openOptionsMenu();
+                    }
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return super.onKeyDown(code, e);
+    }
+
+    /** A long press of A on a project (no drag and drop without a finger): move it or open it. */
+    private void showRowMenu(int pos) {
+        if (pos < 0 || pos >= adapter.rows.size()) {
+            return;
+        }
+        JSONObject r = adapter.rows.get(pos);
+        String key = r.optString("key");
+        int n = adapter.rows.size();
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        items.add("Details");
+        acts.add(() -> showSheet(r));
+        if (pos > 0) {
+            items.add("Move up");
+            acts.add(() -> moveRow(key, adapter.rows.get(pos - 1).optString("key"), false, pos - 1));
+        }
+        if (pos < n - 1) {
+            items.add("Move down");
+            acts.add(() -> moveRow(key, adapter.rows.get(pos + 1).optString("key"), true, pos + 1));
+        }
+        items.add("Move to tab\u2026");
+        acts.add(() -> showMoveDialog(r));
+        new AlertDialog.Builder(this)
+                .setTitle(r.optString("title"))
+                .setItems(items.toArray(new String[0]), (d, which) -> acts.get(which).run())
+                .show();
+    }
+
+    /** Move a project before (or after) another one in the list, and keep it selected. */
+    private void moveRow(String key, String target, boolean after, int newPos) {
+        show(Core.run("reorder", Core.args("key", key, "target", target, "after", after)));
+        listView.requestFocus();
+        listView.setSelection(newPos);
     }
 
     /** Ask for a name and add a tab; then show it, or move the project {@code moveKey} into it. */
@@ -964,7 +1292,7 @@ public class MainActivity extends Activity {
                 //          [tag] [tag]
                 LinearLayout row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(dp(16), dp(12), dp(14), dp(12));
+                row.setPadding(dp(16), dp(side ? 9 : 12), dp(14), dp(side ? 9 : 12));
                 h = new Holder();
                 h.avatar = new View(MainActivity.this);
                 LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dp(40), dp(40));
@@ -996,11 +1324,22 @@ public class MainActivity extends Activity {
                 h.sub.setTextSize(12);
                 h.sub.setSingleLine(true);
                 h.sub.setEllipsize(TextUtils.TruncateAt.END);
-                col.addView(h.sub);
                 h.tags = new LinearLayout(MainActivity.this);
                 h.tags.setOrientation(LinearLayout.HORIZONTAL);
-                h.tags.setPadding(0, dp(5), 0, 0);
-                col.addView(h.tags);
+                if (side) {
+                    // landscape: the tags at the end of the owner/repo line (one line less per row)
+                    LinearLayout subLine = new LinearLayout(MainActivity.this);
+                    subLine.setOrientation(LinearLayout.HORIZONTAL);
+                    subLine.setGravity(Gravity.CENTER_VERTICAL);
+                    subLine.addView(h.sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    h.tags.setPadding(dp(8), 0, 0, 0);
+                    subLine.addView(h.tags);
+                    col.addView(subLine);
+                } else {
+                    col.addView(h.sub);
+                    h.tags.setPadding(0, dp(5), 0, 0);
+                    col.addView(h.tags);
+                }
                 row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 row.setTag(h);
                 view = row;
@@ -1129,6 +1468,13 @@ public class MainActivity extends Activity {
         menu = m;
         m.add(0, M_ADD, 0, "Add project").setIcon(R.drawable.ic_add).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         m.add(0, M_CHECK, 1, "Check for updates").setIcon(R.drawable.ic_refresh).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+        addMenuItems(m);
+        updateMenu();
+        return true;
+    }
+
+    /** The menu's items past Add and Check (the app bar's overflow, or the sidebar's menu). */
+    private void addMenuItems(Menu m) {
         m.add(0, M_SEEN_ALL, 2, "Mark all as seen");
         m.add(0, M_SORT, 3, "Sort by…");
         m.add(0, M_ALLTABS, 3, "Search all tabs").setCheckable(true).setChecked(Core.run("getSettings", null).optBoolean("searchAllTabs"));
@@ -1136,11 +1482,16 @@ public class MainActivity extends Activity {
         m.add(0, M_EXPORT, 5, "Export…");
         m.add(0, M_SETTINGS, 6, "Settings");
         m.add(0, M_ABOUT, 7, "About");
-        updateMenu();
-        return true;
     }
 
     private void updateMenu() {
+        boolean stop = busy && cancel != null;
+        if (sideCheck != null) {
+            sideCheck.setImageResource(stop ? R.drawable.ic_stop : R.drawable.ic_refresh);
+            sideCheck.setContentDescription(stop ? "Stop" : "Check for updates");
+            sideAdd.setEnabled(!busy);
+            sideAdd.setAlpha(busy ? 0.4f : 1f);
+        }
         if (menu == null) {
             return;
         }
@@ -1158,12 +1509,7 @@ public class MainActivity extends Activity {
                 showAddDialog("");
                 return true;
             case M_CHECK:
-                if (busy && cancel != null) {
-                    cancel.set(true);
-                    status.setText("Stopping…");
-                } else if (!busy) {
-                    startCheck(null, false);
-                }
+                checkOrStop();
                 return true;
             case M_SEEN_ALL:
                 confirm("Mark all as seen?", "Every update in the list counts as seen.", "Mark as seen",
@@ -1205,6 +1551,16 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------------------
     // Actions
     // -------------------------------------------------------------------------
+    /** The Check for updates button (and X on a controller): check the tab shown, or stop the check. */
+    private void checkOrStop() {
+        if (busy && cancel != null) {
+            cancel.set(true);
+            status.setText("Stopping…");
+        } else if (!busy) {
+            startCheck(null, false);
+        }
+    }
+
     private void setBusy(boolean b, String text) {
         busy = b;
         progress.setVisibility(b ? View.VISIBLE : View.GONE);
@@ -1318,20 +1674,34 @@ public class MainActivity extends Activity {
      * Tap a project: a sheet from the bottom with everything about it (the Windows app's details
      * panel): name, description, the new release, Mark as seen / Release / Repo, the release notes,
      * tags, and the rest of the actions. Swipe it down or tap outside to close it.
+     *
+     * In landscape it comes in from the right edge at full height and scrolls as a whole, with the
+     * actions above the release notes (so a controller reaches them without going through the notes).
      */
     private void showSheet(JSONObject r) {
         final String key = r.optString("key");
         final boolean update = r.optBoolean("update");
         final boolean hasRelease = !r.optString("release").equals("-");
+        // with a D-pad or controller, selectable text would take the focus and the arrow keys
+        final boolean touch = listView.isInTouchMode();
         android.app.Dialog d = new android.app.Dialog(this);
+        sheet = d;
+        sheetRow = r;
+        d.setOnDismissListener(x -> {
+            if (sheet == d) {
+                sheet = null;
+            }
+        });
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bgd = new GradientDrawable();
         bgd.setColor(look.sheet);
         float rad = dp(22);
-        bgd.setCornerRadii(new float[] {rad, rad, rad, rad, 0, 0, 0, 0});
-        box.setBackground(bgd);
+        bgd.setCornerRadii(side ? new float[] {rad, rad, 0, 0, 0, 0, rad, rad} : new float[] {rad, rad, rad, rad, 0, 0, 0, 0});
+        if (!side) {
+            box.setBackground(bgd);
+        }
         int pad = dp(20);
 
         // the handle, then avatar + name + where
@@ -1340,7 +1710,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(dp(40), dp(4));
         hp.gravity = Gravity.CENTER_HORIZONTAL;
         hp.setMargins(0, dp(10), 0, dp(8));
-        box.addView(handle, hp);
+        if (side) {
+            box.setPadding(0, dp(14), 0, 0);
+        } else {
+            box.addView(handle, hp);
+        }
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1372,7 +1746,7 @@ public class MainActivity extends Activity {
             dv.setLineSpacing(0, 1.15f);
             dv.setMaxLines(4);
             dv.setEllipsize(TextUtils.TruncateAt.END);
-            dv.setTextIsSelectable(true);
+            dv.setTextIsSelectable(touch);
             dv.setPadding(pad, dp(10), pad, 0);
             box.addView(dv);
         }
@@ -1423,20 +1797,29 @@ public class MainActivity extends Activity {
         box.addView(divider(dp(14)));
 
         // the release notes: read now with a token, else on request
+        LinearLayout notesBox = new LinearLayout(this);
+        notesBox.setOrientation(LinearLayout.VERTICAL);
         TextView notesLabel = text("RELEASE NOTES", 11, look.muted, true);
         notesLabel.setLetterSpacing(0.06f);
         notesLabel.setPadding(pad, 0, pad, dp(6));
-        box.addView(notesLabel);
+        notesBox.addView(notesLabel);
         TextView notes = new TextView(this);
         notes.setTextSize(14);
         notes.setTextColor(look.fg);
         notes.setLineSpacing(0, 1.15f);
-        notes.setTextIsSelectable(true);
-        notes.setPadding(pad, 0, pad, dp(8));
-        ScrollView notesScroll = new ScrollView(this);
-        notesScroll.addView(notes);
-        int screenH = getResources().getDisplayMetrics().heightPixels;
-        box.addView(notesScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(dp(140), screenH / 3)));
+        notes.setTextIsSelectable(touch);
+        notes.setPadding(pad, 0, pad, dp(side ? 20 : 8));
+        View notesView = notes;
+        if (side) {
+            notesBox.addView(notes); // the whole sheet scrolls
+        } else {
+            ScrollView notesScroll = new ScrollView(this);
+            noFocusShade(notesScroll);
+            notesScroll.addView(notes);
+            int screenH = getResources().getDisplayMetrics().heightPixels;
+            notesBox.addView(notesScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(dp(140), screenH / 3)));
+            notesView = notesScroll;
+        }
         if (!hasRelease) {
             notes.setText("No releases yet.");
             notes.setTextColor(look.muted);
@@ -1448,25 +1831,32 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             lp.setMargins(pad, 0, pad, dp(8));
             load.setPadding(dp(16), 0, dp(16), 0);
-            box.addView(load, box.indexOfChild(notesScroll), lp);
+            notesBox.addView(load, notesBox.indexOfChild(notesView), lp);
             notes.setVisibility(View.GONE);
             load.setOnClickListener(v -> {
-                box.removeView(load);
+                notesBox.removeView(load);
                 notes.setVisibility(View.VISIBLE);
                 loadNotesInto(key, notes);
+                if (!touch) {
+                    main.requestFocus(); // the focused button is gone
+                }
             });
         }
-        box.addView(divider(0));
+        if (!side) {
+            box.addView(notesBox);
+            box.addView(divider(0));
+        }
 
         // tags, then the rest of the actions
         LinearLayout tagRow = new LinearLayout(this);
         tagRow.setOrientation(LinearLayout.HORIZONTAL);
-        tagRow.setPadding(pad, dp(10), pad, 0);
+        tagRow.setPadding(pad, side ? 0 : dp(10), pad, 0);
         fillTags(tagRow, r.optJSONArray("tags"));
         if (tagRow.getChildCount() > 0) {
             box.addView(tagRow);
         }
         HorizontalScrollView more = new HorizontalScrollView(this);
+        noFocusShade(more);
         more.setHorizontalScrollBarEnabled(false);
         LinearLayout moreBox = new LinearLayout(this);
         moreBox.setOrientation(LinearLayout.HORIZONTAL);
@@ -1495,12 +1885,20 @@ public class MainActivity extends Activity {
         }
         more.addView(moreBox);
         box.addView(more);
+        if (side) {
+            box.addView(divider(0));
+            box.addView(notesBox);
+        }
 
-        // swipe the top of the sheet down to close it
+        // swipe the top of the sheet down (in landscape: the sheet to the right) to close it
         GestureDetector fling = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
-                if (vy > 800 && b != null && a != null && b.getY() - a.getY() > dp(40)) {
+                if (b == null || a == null) {
+                    return false;
+                }
+                boolean away = side ? vx > 800 && b.getX() - a.getX() > dp(40) : vy > 800 && b.getY() - a.getY() > dp(40);
+                if (away) {
                     d.dismiss();
                     return true;
                 }
@@ -1511,14 +1909,35 @@ public class MainActivity extends Activity {
         handle.setOnTouchListener(closer);
         head.setOnTouchListener(closer);
 
-        d.setContentView(box);
+        if (side) {
+            ScrollView all = new ScrollView(this);
+            noFocusShade(all);
+            all.setFillViewport(true);
+            all.setBackground(bgd);
+            all.addView(box);
+            d.setContentView(all);
+        } else {
+            d.setContentView(box);
+        }
         d.setCanceledOnTouchOutside(true);
         android.view.Window w = d.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            w.setGravity(Gravity.BOTTOM);
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setWindowAnimations(android.R.style.Animation_InputMethod); // slides up from the bottom
+            if (side) {
+                int screenW = getResources().getDisplayMetrics().widthPixels;
+                w.setGravity(Gravity.END | Gravity.FILL_VERTICAL);
+                w.setLayout(Math.min(dp(440), screenW * 62 / 100), ViewGroup.LayoutParams.MATCH_PARENT);
+                w.setWindowAnimations(R.style.SideSheetAnim); // in from the right edge
+            } else {
+                w.setGravity(Gravity.BOTTOM);
+                w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                w.setWindowAnimations(android.R.style.Animation_InputMethod); // slides up from the bottom
+            }
+        }
+        if (!touch) {
+            // a controller starts on Mark as seen / Check now (once the window is up: before that the
+            // request can fail and the scroll view takes the focus instead)
+            d.setOnShowListener(x -> main.requestFocus());
         }
         d.show();
     }
@@ -1542,6 +1961,8 @@ public class MainActivity extends Activity {
         b.setSingleLine(true);
         b.setTextColor(primary ? look.primaryFg : look.fg);
         b.setBackground(primary ? round(look.primary, 0, 12) : round(look.sheet, look.border, 12));
+        // the filled button is navy (light: magenta ring) or marigold (dark: a white ring shows on it)
+        focusRing(b, 12, primary && dark ? look.barFg : 0);
         return b;
     }
 
@@ -1554,6 +1975,7 @@ public class MainActivity extends Activity {
         b.setSingleLine(true);
         b.setPadding(dp(12), 0, dp(12), 0);
         b.setBackground(round(look.sheet, look.border, 10));
+        focusRing(b, 10, 0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         lp.setMarginEnd(dp(8));
         b.setLayoutParams(lp);

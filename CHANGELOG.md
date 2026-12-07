@@ -1,5 +1,12 @@
 # Changelog
 
+## [Android Unreleased]
+
+### Landscape and handhelds (Retroid Pocket, AYN Odin)
+- **Landscape layout**: on a screen held sideways (at least 480 dp wide) the tabs move into a navy sidebar on the left, like the Windows app: the rooster with *Add*, *Check for updates* and the menu at the top, then *New releases*, the tabs and *+ New tab*, and the status line at the bottom (six lines at most; tap it for the whole text). The app bar is hidden and the tags sit at the end of the owner/repo line, so the list keeps the height. Turning the screen switches layouts on the spot and keeps the search, the scroll position, a running check and an open project.
+- **Details sheet in landscape** comes in from the right edge at full height and scrolls as a whole, with the actions above the release notes. Before, it was taller than the screen and its lower buttons could not be reached.
+- **Controller and D-pad**: every pill and button can be reached and shows a marigold (dark) or magenta (light) outline when selected; A opens, B goes back. L1 / R1 = previous / next tab (New releases included), X = check for updates (or stop), Y = search, Start = menu. Holding A on a project opens *Details*, *Move up*, *Move down* and *Move to tab* (dragging needs a finger).
+
 ## [1.5.0] - 2026-12-06
 
 Windows 1.5.0 and Android 1.4.0.
