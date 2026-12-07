@@ -10,6 +10,15 @@
     <!-- keeps the background check scheduled after a restart -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Android 11+ hides other apps: this lets the details sheet see whether Obtainium (or any app
+         that opens obtainium:// links) is installed, for its "Add to Obtainium" button -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="obtainium" />
+        </intent>
+    </queries>
+
     <!-- usesCleartextTraffic: self-hosted servers typed as http://host:port must work, as on Windows.
          allowBackup off: the token must not end up in a cloud backup; use Export for the list. -->
     <application

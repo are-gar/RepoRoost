@@ -7,6 +7,9 @@
 - **Details sheet in landscape** comes in from the right edge at full height and scrolls as a whole, with the actions above the release notes. Before, it was taller than the screen and its lower buttons could not be reached.
 - **Controller and D-pad**: every pill and button can be reached and shows a marigold (dark) or magenta (light) outline when selected; A opens, B goes back. L1 / R1 = previous / next tab (New releases included), X = check for updates (or stop), Y = search, Start = menu. Holding A on a project opens *Details*, *Move up*, *Move down* and *Move to tab* (dragging needs a finger).
 
+### Obtainium
+- When Obtainium (which installs and updates Android apps from their releases) is on the phone, a project's details sheet has **Add to Obtainium**: it opens Obtainium's *Add app* screen with the repository filled in, or that app's page if Obtainium already tracks it. Without Obtainium the button is not shown.
+
 ## [1.5.0] - 2026-12-06
 
 Windows 1.5.0 and Android 1.4.0.

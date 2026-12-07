@@ -1861,19 +1861,26 @@ public class MainActivity extends Activity {
         LinearLayout moreBox = new LinearLayout(this);
         moreBox.setOrientation(LinearLayout.HORIZONTAL);
         moreBox.setPadding(pad, dp(10), pad, dp(16));
-        String[] labels = {"Tags", "Move to tab", "Rename", r.optBoolean("favorite") ? "\u2605 Favorite" : "\u2606 Favorite", "Check now", "Remove"};
+        // Obtainium (installs and updates Android apps from their releases) gets the repository when
+        // it is on the phone: the button is left out otherwise
+        Intent obtainium = obtainiumIntent(r.optString("repoUrl"));
+        String[] labels = {"Tags", "Move to tab", "Rename", r.optBoolean("favorite") ? "\u2605 Favorite" : "\u2606 Favorite", "Check now", "Add to Obtainium", "Remove"};
         Runnable[] actions = {
             () -> showTagsDialog(r),
             () -> showMoveDialog(r),
             () -> showRenameDialog(r),
             () -> show(Core.run("favorite", Core.args("key", key))),
             () -> startCheck(Collections.singletonList(key), false),
+            () -> openObtainium(obtainium),
             () -> confirm("Remove " + r.optString("title") + "?", "It is removed from RepoRoost (nothing changes on the server).", "Remove",
                     () -> show(Core.run("remove", Core.args("key", key)))),
         };
         for (int i = 0; i < labels.length; i++) {
             if (!update && labels[i].equals("Check now")) {
                 continue; // already the main button
+            }
+            if (obtainium == null && labels[i].equals("Add to Obtainium")) {
+                continue;
             }
             TextView b = smallButton(labels[i], i == labels.length - 1 ? look.error : look.fg);
             Runnable act = actions[i];
@@ -2154,6 +2161,29 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (ActivityNotFoundException e) {
             toast("No app can open " + url);
+        }
+    }
+
+    /**
+     * Obtainium's link that opens its Add App screen with the repository filled in (or that app's
+     * page, if Obtainium already tracks it); null when no app on the phone opens obtainium:// links.
+     * See https://wiki.obtainium.imranr.dev/deep_links/ (the manifest's queries make it visible).
+     */
+    private Intent obtainiumIntent(String repoUrl) {
+        if (repoUrl.isEmpty()) {
+            return null;
+        }
+        Uri uri = new Uri.Builder().scheme("obtainium").authority("add").appendQueryParameter("url", repoUrl).build();
+        // its own task: Obtainium stays a separate app (in Recents, and Back returns here)
+        Intent i = new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return i.resolveActivity(getPackageManager()) != null ? i : null;
+    }
+
+    private void openObtainium(Intent i) {
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("Obtainium is not installed.");
         }
     }
 
