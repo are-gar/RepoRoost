@@ -739,6 +739,9 @@ pub fn filter_matches_mode(projects: &[Project], query: &str, kind: &str, tags_o
     filter_matches_with(projects, query, kind, tags_only, &[])
 }
 
+/// The search word that finds projects without tags (in either kind of search, with other words).
+pub const NO_TAGS_TERM: &str = "no:tags";
+
 /// Like `filter_matches_mode`; `ignored` are the "Not duplicates" pairs, for the filter value
 /// "duplicate" (projects in a group of possible duplicates, see dupes.rs).
 pub fn filter_matches_with(projects: &[Project], query: &str, kind: &str, tags_only: bool, ignored: &[String]) -> Vec<bool> {
@@ -754,7 +757,11 @@ pub fn filter_matches_with(projects: &[Project], query: &str, kind: &str, tags_o
         let terms = tag_terms(query);
         let known: std::collections::HashSet<String> = projects.iter().flat_map(|p| p.tags.iter().map(|t| t.to_lowercase())).collect();
         let by_kind = filter_matches_with(projects, "", kind, false, &[]);
-        return projects.iter().zip(by_kind).map(|(p, ok)| ok && terms.iter().all(|t| tag_term_matches(p, t, &known))).collect();
+        return projects
+            .iter()
+            .zip(by_kind)
+            .map(|(p, ok)| ok && terms.iter().all(|t| if t == NO_TAGS_TERM { p.tags.is_empty() } else { tag_term_matches(p, t, &known) }))
+            .collect();
     }
     let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
     let kind_tag = kind.strip_prefix("tag:").map(|t| t.to_lowercase());
@@ -781,6 +788,7 @@ pub fn filter_matches_with(projects: &[Project], query: &str, kind: &str, tags_o
             }
             let hay = format!("{} {} {} {}", display_name(p), repo_label(p), source_label(p), p.tags.join(" ")).to_lowercase();
             terms.iter().all(|t| match t.strip_prefix("tag:") {
+                _ if t == NO_TAGS_TERM => p.tags.is_empty(),
                 Some(tag) if !tag.is_empty() => has_tag(p, tag),
                 _ => hay.contains(t.as_str()),
             })

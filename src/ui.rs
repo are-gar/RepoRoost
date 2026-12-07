@@ -1360,7 +1360,9 @@ impl App {
                 let ignored = &data.settings.dup_ignored;
                 let tab = data.settings.tab.clone();
                 // with "Search all tabs", a search or Show filter looks in every tab
-                let wide = all_new || (data.settings.search_all_tabs && self.filter_active());
+                // a tag or "No tags" (sidebar or Show menu) looks in every tab, like their counts
+                let by_tag = kind.starts_with("tag:") || kind == "untagged";
+                let wide = all_new || by_tag || (data.settings.search_all_tabs && self.filter_active());
                 let shown: Vec<bool> = filter_matches_with(&data.projects, &self.filter_query(), &kind, self.tags_mode.get(), ignored)
                     .into_iter()
                     .zip(&data.projects)
@@ -2330,8 +2332,13 @@ impl App {
             ID_IMPORT => self.import_json(),
             ID_STARS => self.sync_stars(),
             1 /* IDOK: Enter */ => {
-                if GetFocus() == self.ctl.get().entry {
+                let f = GetFocus();
+                if f == self.ctl.get().entry {
                     self.add_project();
+                } else if f == self.ctl.get().filter {
+                    // Enter in the search box: done typing, go to the list
+                    self.hide_suggestions();
+                    SetFocus(self.ctl.get().list);
                 }
             }
             _ => {
@@ -2476,11 +2483,20 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         WM_LBUTTONDOWN => {
             // a click in the frame but outside the edit still focuses the edit
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            let c = app.ctl.get();
+            // a click anywhere outside the two text boxes leaves them (the list takes the focus)
+            let in_box = [app.entry_frame.get(), app.filter_frame.get()].iter().any(|fr| x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom);
+            if !in_box {
+                let f = GetFocus();
+                if f == c.filter || f == c.entry {
+                    app.hide_suggestions();
+                    SetFocus(c.list);
+                }
+            }
             if let Some((_, s)) = app.side_at(x, y) {
                 app.side_click(s);
                 return 0;
             }
-            let c = app.ctl.get();
             for (fr, edit) in [(app.entry_frame.get(), c.entry), (app.filter_frame.get(), c.filter)] {
                 if x >= fr.left && x < fr.right && y >= fr.top && y < fr.bottom {
                     SetFocus(edit);
@@ -2544,9 +2560,16 @@ pub unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let screen = pt;
                 ScreenToClient(hwnd, &mut pt);
-                if let Some((_, Side::Tab(name))) = app.side_at(pt.x, pt.y) {
-                    app.tab_menu(&name, screen.x, screen.y);
-                    return 0;
+                match app.side_at(pt.x, pt.y) {
+                    Some((_, Side::Tab(name))) => {
+                        app.tab_menu(&name, screen.x, screen.y);
+                        return 0;
+                    }
+                    Some((_, Side::Tag(tag))) => {
+                        app.side_tag_menu(&tag, screen.x, screen.y);
+                        return 0;
+                    }
+                    _ => {}
                 }
             }
             if wp as HWND == app.ctl.get().status {

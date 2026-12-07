@@ -111,7 +111,7 @@ Settings > **Check every project for updates while running** (every hour up to o
 ## 🐔 Everyday use
 
 **The window**
-- On the left, the **sidebar**: *New releases* (every project with an update, from every tab), your tabs with their update counts, your tags (click one to show only that tag, again to show all), when the list was last checked, and *Sync stars*, *Import*, *Export*, *Settings* and the dark / light switch.
+- On the left, the **sidebar**: *New releases* (every project with an update, from every tab), your tabs with their update counts, your tags in their colours, led by *No tags* (click one to show only those projects, from every tab, again to show all; right-click a tag for *Show only*, *Color* and *Tag settings*), when the list was last checked, and *Sync stars*, *Import*, *Export*, *Settings* and the dark / light switch.
 - In the middle, the tab's projects. Rows with a new release are tinted and get a marigold stripe; the new version is shown in a magenta badge.
 - On the right, the **details panel** for the selected project: its description, the new release, *Mark as seen*, *Release page*, *Repository*, the release notes, its tags, *Edit tags* and *Remove*. Notes are read as you select a project when a token is set, or with *Load release notes* without one. When the window is too narrow for the panel it steps aside and the list gets the room (Source and Last checked are only listed then; the panel shows them otherwise).
 
@@ -132,7 +132,7 @@ Settings > **Check every project for updates while running** (every hour up to o
 - Right-click > *Release notes...* shows the notes of the current release.
 
 **Finding things**
-- Type in the filter box (**Ctrl+F**) to narrow the list. Every word must match the name, repository, source or a tag; `tag:name` matches one tag exactly. **Esc** clears it.
+- Type in the filter box (**Ctrl+F**) to narrow the list. Every word must match the name, repository, source or a tag; `tag:name` matches one tag exactly and `no:tags` finds projects without tags (on Android too). **Esc** clears it; Enter, or a click anywhere outside the box, leaves it.
 - *Show:* narrows by status: All, ★ Favorites, Updates available, Errors, Up to date, No releases, Possible duplicates, or a single tag (with project and update counts). *Search all tabs* (at the bottom of that menu) makes the search and the filter look in every tab.
 - The *Search: All / Tags* button switches to tag-only search: separate several tags with commas, and pick from the drop-down of matching tags.
 - Click any column header to sort; click again to reverse.
@@ -163,6 +163,8 @@ The app only reads release information. It never downloads or installs anything.
 | Go to the filter box / clear it | **Ctrl+F** / **Esc** (or *Clear*) |
 | Pick a suggested tag | Click it, or **Up / Down** then **Enter** |
 | Filter by a tag | Click its pill in the list or its chip in the sidebar (*+2 more* lists the hidden ones) |
+| Projects without tags | Type `no:tags` in the search box, or click *No tags* in the sidebar |
+| Tag menu in the sidebar (show only, colour, Tag settings) | Right-click a tag chip |
 | Select one / toggle one / a range | Click / **Ctrl+click** / **Shift+click** or **Shift+Up / Down** |
 | Select everything listed | **Ctrl+A** |
 | Jump to the top / bottom | **Home** / **End** |

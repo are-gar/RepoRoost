@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Finding projects without tags
+- Type `no:tags` in the search box to list the projects that have no tags (Windows and Android; it combines with other words, and works in the Windows tags-only search too). The search boxes' hint says so.
+- Windows: a **No tags** chip leads the tags in the sidebar.
+
+### Sidebar tags (Windows)
+- The tag chips have their tag colours, like the pills in the list; the one shown gets a white outline.
+- Right-click a tag chip: *Show only "tag"*, *Color* and *Tag settings...*.
+- A tag (or *No tags*) picked in the sidebar or the *Show* menu now lists its projects from every tab, matching the counts on the chips; the header names the tag.
+
+### Search box (Windows)
+- A click anywhere outside the search box (sidebar, header, details panel, empty space) or Enter leaves it; before, only *Clear* did.
+
 ## [1.4.1] - 2026-12-06
 
 ### Fixed

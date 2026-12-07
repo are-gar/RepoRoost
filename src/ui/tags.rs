@@ -103,7 +103,7 @@ impl App {
         }
         unsafe {
             let c = self.ctl.get();
-            let cue = if tags { "Type a tag (several: separate with commas)" } else { "Search names, repositories, sources and tags" };
+            let cue = if tags { "Type a tag (several: commas; no:tags)" } else { "Search projects (tag:name, no:tags)" };
             let cue = w(cue);
             SendMessageW(c.filter, EM_SETCUEBANNER, 1, cue.as_ptr() as isize); // the box keeps its own copy
             InvalidateRect(GetDlgItem(self.hwnd.get(), ID_FMODE), null(), 1);

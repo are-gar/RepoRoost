@@ -2037,3 +2037,14 @@ fn notes_fetch_per_host() {
     let n = fetch_release_notes(&net, &g, "").unwrap();
     assert_eq!((n.title.as_str(), n.text.as_str(), n.assets.len()), ("1.0", "Notes", 1));
 }
+
+#[test]
+fn search_for_projects_without_tags() {
+    let mut a = proj("o", "alpha");
+    a.tags = vec!["Games".into()];
+    let ps = vec![a, proj("o", "beta"), proj("o", "gamma")];
+    assert_eq!(filter_matches_with(&ps, "no:tags", "all", false, &[]), vec![false, true, true]);
+    assert_eq!(filter_matches_with(&ps, "NO:TAGS beta", "all", false, &[]), vec![false, true, false]);
+    assert_eq!(filter_matches_with(&ps, "no:tags", "all", true, &[]), vec![false, true, true]);
+    assert_eq!(filter_matches_with(&ps, "", "untagged", false, &[]), vec![false, true, true]);
+}

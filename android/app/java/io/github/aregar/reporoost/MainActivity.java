@@ -307,7 +307,7 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(12), dp(12), dp(12), dp(4));
         search = new EditText(this);
-        search.setHint("Search (tag:name for a tag)");
+        search.setHint("Search (tag:name, no:tags)");
         search.setSingleLine(true);
         search.setTextSize(14);
         search.setTextColor(look.fg);

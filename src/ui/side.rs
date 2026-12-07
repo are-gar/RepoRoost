@@ -17,8 +17,10 @@ pub(super) enum Side {
     /// A tab ("" = Main).
     Tab(String),
     NewTab,
-    /// A tag chip (filters the list by that tag).
+    /// A tag chip (filters the list by that tag; right click: its menu).
     Tag(String),
+    /// The "No tags" chip in front of the tags (projects without any tag).
+    Untagged,
     Stars,
     Import,
     Export,
@@ -121,6 +123,70 @@ impl App {
         r.right
     }
 
+    /// A tag chip in the sidebar: a fully rounded pill, with a white outline when it is the one shown.
+    unsafe fn chip(&self, hdc: HDC, r: RECT, fill: u32, outline: bool) {
+        let radius = r.bottom - r.top;
+        if outline {
+            self.fill_round(hdc, r, radius, hex(0xffffff), None);
+            let w = self.s(2);
+            self.fill_round(hdc, RECT { left: r.left + w, top: r.top + w, right: r.right - w, bottom: r.bottom - w }, radius - 2 * w, fill, None);
+        } else {
+            self.fill_round(hdc, r, radius, fill, None);
+        }
+    }
+
+    /// Is the list showing only `tag` (picked in the sidebar, or a tags-only search for just it)?
+    pub(super) fn tag_shown(&self, tag: &str) -> bool {
+        if self.filter_kind.borrow().strip_prefix("tag:").is_some_and(|t| t.eq_ignore_ascii_case(tag)) {
+            return true;
+        }
+        self.tags_mode.get() && self.filter_query().trim().eq_ignore_ascii_case(tag)
+    }
+
+    /// Show only `tag` (None: every project again), from the sidebar.
+    pub(super) fn show_tag(&self, tag: Option<&str>) {
+        if self.tags_mode.get() && !self.filter_query().trim().is_empty() {
+            self.clear_filter(); // a tags-only search for the tag would hide the rest
+        }
+        match tag {
+            Some(t) => self.set_kind(&format!("tag:{}", t)),
+            None => self.set_kind("all"),
+        }
+        self.refresh_side();
+    }
+
+    /// Right click on a tag in the sidebar: Show only, Color, Tag settings.
+    pub(super) unsafe fn side_tag_menu(&self, tag: &str, x: i32, y: i32) {
+        const C_SHOW: u32 = 1;
+        const C_SETTINGS: u32 = 2;
+        const C_COLOR: u32 = 100;
+        let menu = CreatePopupMenu();
+        let shown = tag.replace('&', "&&");
+        let on = self.tag_shown(tag);
+        AppendMenuW(menu, MF_STRING | if on { MF_CHECKED } else { 0 }, C_SHOW as usize, w(&format!("Show only \"{}\"", shown)).as_ptr());
+        let (cm, swatches) = self.color_menu(tag, C_COLOR);
+        AppendMenuW(menu, MF_POPUP, cm as usize, w("Color").as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, C_SETTINGS as usize, w("Tag settings...").as_ptr());
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.hwnd.get(), null()) as u32;
+        DestroyMenu(menu);
+        for b in swatches {
+            DeleteObject(b as HGDIOBJ);
+        }
+        match cmd {
+            C_SHOW => self.show_tag(if on { None } else { Some(tag) }),
+            C_SETTINGS => {
+                crate::dialogs::show_tag_settings(self, self.hwnd.get(), Some(tag));
+                self.refresh_side();
+            }
+            c if (C_COLOR..=C_COLOR + COLOR_AUTO).contains(&c) => {
+                self.color_command(tag, c - C_COLOR);
+                self.refresh_side();
+            }
+            _ => {}
+        }
+    }
+
     // ------------------------------------------------------------------ sidebar
     /// Lay the sidebar's rows out in `r`.
     pub(super) fn layout_side(&self, r: RECT) {
@@ -155,8 +221,16 @@ impl App {
             let mut tags = all_tags_with_updates(&self.data.borrow().projects);
             tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
             let (mut x, mut ty) = (left, tags_top);
-            for (tag, n, _) in tags {
+            let untagged = self.data.borrow().projects.iter().filter(|p| p.tags.is_empty()).count();
+            let mut chips: Vec<(Side, String)> = Vec::new();
+            if untagged > 0 {
+                chips.push((Side::Untagged, format!("No tags \u{b7} {}", untagged)));
+            }
+            chips.extend(tags.into_iter().map(|(tag, n, _)| {
                 let label = format!("{} \u{b7} {}", tag, n);
+                (Side::Tag(tag), label)
+            }));
+            for (side, label) in chips {
                 let cw = (self.text_w(hdc, &label, f) + self.s(20)).min(right - left);
                 if x + cw > right {
                     x = left;
@@ -165,7 +239,7 @@ impl App {
                 if ty + chip_h > info_top - self.s(8) {
                     break;
                 }
-                items.push((Side::Tag(tag), RECT { left: x, top: ty, right: x + cw, bottom: ty + chip_h }));
+                items.push((side, RECT { left: x, top: ty, right: x + cw, bottom: ty + chip_h }));
                 x += cw + self.s(6);
             }
             ReleaseDC(self.hwnd.get(), hdc);
@@ -241,9 +315,12 @@ impl App {
                 }
             }
             Side::Tag(tag) => {
-                let kind = format!("tag:{}", tag);
-                let same = self.filter_kind.borrow().eq_ignore_ascii_case(&kind);
-                self.set_kind(if same { "all" } else { &kind });
+                let same = self.tag_shown(&tag);
+                self.show_tag(if same { None } else { Some(&tag) });
+            }
+            Side::Untagged => {
+                let same = *self.filter_kind.borrow() == "untagged";
+                self.set_kind(if same { "all" } else { "untagged" });
                 self.refresh_side();
             }
             Side::Stars => {
@@ -342,12 +419,22 @@ impl App {
                     }
                 }
                 Side::Tag(tag) => {
-                    let on = kind.strip_prefix("tag:").is_some_and(|t| t.eq_ignore_ascii_case(tag));
-                    let fill = if on { p.accent } else if hot { p.chrome_sel } else { p.chrome_chip };
-                    self.fill_round(hdc, ir, ir.bottom - ir.top, fill, None);
+                    // the tag's own colour (as its pills in the list); the one shown gets a white outline
+                    let on = self.tag_shown(tag);
+                    let (bg, fg) = tag_chip_colors(self.dark.get(), self.tag_slot(tag));
+                    let fill = if hot && !on { mix(bg, hex(0xffffff), 0.25) } else { bg };
+                    self.chip(hdc, ir, fill, on);
                     let n = all_tags_count(&self.data.borrow().projects, tag);
                     let t = format!("{} \u{b7} {}", tag, n);
-                    self.text(hdc, &t, RECT { left: ir.left + self.s(8), top: ir.top, right: ir.right - self.s(8), bottom: ir.bottom }, f.ui, if on { p.accent_fg } else { p.chrome_fg }, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    self.text(hdc, &t, RECT { left: ir.left + self.s(8), top: ir.top, right: ir.right - self.s(8), bottom: ir.bottom }, f.ui, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+                Side::Untagged => {
+                    let on = kind == "untagged";
+                    let fill = if hot && !on { p.chrome_sel } else { p.chrome_chip };
+                    self.chip(hdc, ir, fill, on);
+                    let n = self.data.borrow().projects.iter().filter(|p| p.tags.is_empty()).count();
+                    let t = format!("No tags \u{b7} {}", n);
+                    self.text(hdc, &t, RECT { left: ir.left + self.s(8), top: ir.top, right: ir.right - self.s(8), bottom: ir.bottom }, f.ui, p.chrome_fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
                 other => {
                     if hot {
@@ -397,6 +484,14 @@ impl App {
         if self.all_new.get() {
             let n = d.projects.iter().filter(|p| has_update(p)).count();
             return ("New releases".to_string(), format!("{} with a new release, in every tab", plural(n, "project")));
+        }
+        let kind = self.filter_kind.borrow().clone();
+        let by_tag = kind.strip_prefix("tag:").map(|t| t.to_string()).or_else(|| (kind == "untagged").then(String::new));
+        if let Some(t) = by_tag {
+            let mine: Vec<&Project> = d.projects.iter().filter(|p| if t.is_empty() { p.tags.is_empty() } else { p.tags.iter().any(|x| x.eq_ignore_ascii_case(&t)) }).collect();
+            let up = mine.iter().filter(|p| has_update(p)).count();
+            let title = if t.is_empty() { "No tags".to_string() } else { format!("Tag: {}", t) };
+            return (title, format!("{} in every tab \u{b7} {} with a new release", plural(mine.len(), "project"), up));
         }
         let tab = &d.settings.tab;
         let mine: Vec<&Project> = d.projects.iter().filter(|p| in_tab(p, tab)).collect();
