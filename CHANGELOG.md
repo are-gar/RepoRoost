@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.5.0] - 2026-12-06
+
+Windows 1.5.0 and Android 1.4.0.
 
 ### Finding projects without tags
 - Type `no:tags` in the search box to list the projects that have no tags (Windows and Android; it combines with other words, and works in the Windows tags-only search too). The search boxes' hint says so.
