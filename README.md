@@ -22,7 +22,7 @@ RepoRoost is a fork of **[GitHub Release Tracker](https://github.com/santosasarn
 
 ## 📱 RepoRoost for Android
 
-The same list on your phone, using the same core as the Windows app.
+The same list on your phone or gaming handheld, using the same core as the Windows app. It works upright or sideways, and with Obtainium.
 
 - **Tabs** on the navy band under the top bar, led by **New releases** (every project with an update, from every tab). Tap one to show it, swipe the list sideways for the next, long-press for its menu.
 - **Tap a project** for its details sheet: the new release, *Mark as seen*, the release page and repository, the release notes, its tags, and the rest of its actions.
@@ -39,14 +39,25 @@ The same list on your phone, using the same core as the Windows app.
   <tr>
     <td><img src="docs/screenshots/android-main.png" width="200" alt="RepoRoost on Android in light mode: a navy top bar with New releases, Main, Games and Self-hosted; projects with initials avatars, three with a new release tinted sky blue with a marigold stripe and the new version in a magenta badge"></td>
     <td><img src="docs/screenshots/android-drag.png" width="200" alt="Dragging ComfyUI: a small name pill follows the finger and a magenta line shows where it will land"></td>
-    <td><img src="docs/screenshots/android-menu.png" width="200" alt="The details sheet of obs-studio: New release 32.1.2 to 33.0.3, Mark as seen, Release and Repo buttons, the release notes, its tags, and Tags, Move to tab, Rename and Favorite"></td>
+    <td><img src="docs/screenshots/android-menu.png" width="200" alt="The details sheet of obs-studio: New release 32.1.2 to 33.0.3, Mark as seen, Release and Repo buttons, the release notes, its tags, and the actions row scrolled to Favorite, Check now, Add to Obtainium and Remove"></td>
     <td><img src="docs/screenshots/android-black.png" width="200" alt="The Black (OLED) theme on the Games tab"></td>
   </tr>
   <tr>
     <td align="center"><sub>Tabs and updates</sub></td>
     <td align="center"><sub>Drag to rearrange</sub></td>
-    <td align="center"><sub>Details sheet</sub></td>
+    <td align="center"><sub>Details sheet and Add to Obtainium</sub></td>
     <td align="center"><sub>Black (OLED) theme</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/android-landscape.png" width="410" alt="RepoRoost held sideways on a handheld-sized screen: a navy sidebar with the rooster, Add, Check and menu buttons, then New releases, Main, Games, Self-hosted and New tab, and the status at the bottom; on the right the search bar and the Main tab's projects, with their tags at the end of the owner/repo line"></td>
+    <td><img src="docs/screenshots/android-landscape-details.png" width="410" alt="The same landscape screen with obs-studio's details open from the right edge at full height: New release 32.1.2 to 33.0.3, Mark as seen, Release and Repo, its tags, and the actions Favorite, Check now, Add to Obtainium and Remove above the release notes"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Landscape, for handhelds like Retroid Pocket and AYN Odin (controller ready)</sub></td>
+    <td align="center"><sub>Details from the side, with <b>Add to Obtainium</b></sub></td>
   </tr>
 </table>
 
