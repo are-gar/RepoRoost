@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0f1a33">
+<title>RepoRoost</title>
+<link rel="icon" href="/logo.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="scrim" hidden></div>
+
+<aside id="side">
+  <div class="brand"><img src="/logo.png" alt="" width="32" height="32"><span>RepoRoost</span></div>
+  <nav class="side-scroll">
+    <button id="newRel" class="side-row"><span class="dot marigold"></span><span class="lbl">New releases</span><span class="cnt" id="newCount"></span></button>
+    <div class="side-h"><span>Tabs</span><button id="addTab" class="mini" title="New tab">+</button></div>
+    <div id="tabs"></div>
+    <div class="side-h"><span>Tags</span></div>
+    <div id="tags" class="chips"></div>
+  </nav>
+  <div class="side-foot">
+    <div id="lastSync" class="muted small"></div>
+    <div class="side-actions">
+      <button id="importBtn" class="side-link">Import</button>
+      <a href="/export" class="side-link">Export</a>
+      <button id="settingsBtn" class="side-link">Settings</button>
+      <button id="themeBtn" class="side-link">Theme</button>
+    </div>
+    <form method="post" action="/logout"><button class="side-link signout">Sign out</button></form>
+  </div>
+</aside>
+
+<main id="main">
+  <header class="top">
+    <button id="menuBtn" class="icon-btn mobile-only" aria-label="Menu">&#9776;</button>
+    <div class="title"><h1 id="tabTitle">RepoRoost</h1><span id="tabCount" class="muted"></span></div>
+    <form id="addForm" class="add">
+      <input id="addInput" placeholder="Add a project: owner/repo or URL" autocomplete="off" spellcheck="false">
+      <button type="submit">Add</button>
+    </form>
+    <button id="checkBtn" class="primary">Check for updates</button>
+  </header>
+  <div class="toolbar">
+    <input id="search" type="search" placeholder="Search  (tag:name, no:tags)" autocomplete="off" spellcheck="false">
+    <select id="filter" aria-label="Show"></select>
+    <select id="sort" aria-label="Sort by"></select>
+    <button id="markAll" title="Mark every update shown here as seen">Mark all as seen</button>
+  </div>
+  <div id="progress" hidden><div class="bar"><div id="barFill"></div></div></div>
+  <div id="status" class="status"></div>
+  <ul id="list" class="list"></ul>
+  <div id="empty" class="empty" hidden></div>
+</main>
+
+<section id="panel" hidden>
+  <div class="panel-head">
+    <button id="panelClose" class="icon-btn" aria-label="Close">&#10005;</button>
+  </div>
+  <div class="panel-body">
+    <div class="p-top">
+      <div id="pAvatar" class="avatar big"></div>
+      <div>
+        <h2 id="pTitle"></h2>
+        <a id="pRepo" target="_blank" rel="noopener noreferrer"></a>
+        <div id="pTab" class="muted small"></div>
+      </div>
+    </div>
+    <p id="pDesc" class="desc"></p>
+    <div class="p-release">
+      <div id="pBadge"></div>
+      <dl>
+        <dt>Release</dt><dd id="pRelease"></dd>
+        <dt>Published</dt><dd id="pPublished"></dd>
+        <dt>Checked</dt><dd id="pChecked"></dd>
+        <dt>Status</dt><dd id="pStatus"></dd>
+        <dt>Source</dt><dd id="pSource"></dd>
+      </dl>
+    </div>
+    <div class="p-actions">
+      <button id="pSeen" class="primary">Mark as seen</button>
+      <a id="pRelPage" class="btn" target="_blank" rel="noopener noreferrer">Release page</a>
+      <a id="pRepoPage" class="btn" target="_blank" rel="noopener noreferrer">Repository</a>
+    </div>
+    <div class="p-tags"><div id="pTags" class="chips"></div><button id="pEditTags" class="link">Edit tags</button></div>
+    <div class="p-more">
+      <button id="pFav"></button>
+      <button id="pRename">Rename</button>
+      <label class="inline">Tab <select id="pMove"></select></label>
+      <button id="pRemove" class="danger">Remove</button>
+    </div>
+    <div class="p-notes">
+      <button id="pNotesBtn">Load release notes</button>
+      <div id="pNotes" class="notes" hidden></div>
+    </div>
+  </div>
+</section>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgBody"></div>
+    <div class="dlg-buttons" id="dlgButtons"></div>
+  </form>
+</dialog>
+
+<div id="menu" class="menu" hidden></div>
+<input type="file" id="importFile" accept=".json,application/json" hidden>
+</body>
+</html>

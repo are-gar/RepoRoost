@@ -1,0 +1,12 @@
+# Docker build context for server/Dockerfile (built from the repository root).
+# Never send build output or the Android signing key into an image build.
+.git
+target
+dist
+android/signing
+android/build
+android/app/build
+docs/screenshots
+**/*.apk
+**/*.exe
+**/*.bak

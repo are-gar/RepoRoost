@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>RepoRoost - Sign in</title>
+<link rel="icon" href="/logo.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="login-page">
+<form class="login-card" method="post" action="/login">
+  <img src="/logo.png" alt="" width="72" height="72">
+  <h1>RepoRoost</h1>
+  <p class="sub">New releases of the projects you follow</p>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <p class="error">{{MESSAGE}}</p>
+  <button class="primary" type="submit">Sign in</button>
+</form>
+</body>
+</html>

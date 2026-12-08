@@ -1,5 +1,14 @@
 # Changelog
 
+## [Server 0.1.0] - 2026-12-08
+
+New: **RepoRoost server**, a self-hosted web version for Docker (`server/`, crate `reporoost-server`). Windows and Android are unchanged.
+
+- Browser UI for PC and phone in the navy and marigold look: New releases, tabs (add, rename, colour, order, tab rules, delete), tag chips and No tags, search, filters, sorting, details panel (Mark as seen, release page, repository, release notes, tags, rename, favourite, move to tab, remove), Import (merge / replace) and Export, settings, light / dark theme.
+- Checks run on the server with the core's engine (GraphQL batches with a token, parallel requests, ETag cache, resume after the rate limit), also on a schedule and at start.
+- One password login (secret file, at least 8 characters; 30-day HttpOnly SameSite=Strict sessions; a minute's lock after five wrong passwords). The GitHub token is read from its own secret file and never reaches the browser, `projects.json` or an export.
+- Same `projects.json` format as the other apps; image runs as UID 1000 with a read-only filesystem. See server/README.md.
+
 ## [Android 1.5.0] - 2026-12-07
 
 Android only; Windows stays at 1.5.0.

@@ -1,0 +1,22 @@
+[package]
+name = "reporoost-server"
+# The server's own version (the Windows app's is in the root Cargo.toml, Android's in android/rust).
+version = "0.1.0"
+edition.workspace = true
+description = "RepoRoost as a self-hosted web app (Docker): a web UI and scheduled checks on reporoost-core"
+publish = false
+
+[[bin]]
+name = "reporoost-server"
+path = "src/main.rs"
+
+[dependencies]
+reporoost-core = { path = "../core" }
+serde_json = "1"
+# blocking HTTP client with rustls and the Mozilla root certificates (no OpenSSL needed in the image)
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# small blocking HTTP server; every request is handled on its own thread
+tiny_http = "0.12"
+# local time ("YYYY-MM-DDTHH:MM:SS" as projects.json stores it), following TZ
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+getrandom = "0.2"
