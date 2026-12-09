@@ -52,7 +52,7 @@ The list in your browser, served from your own machine. One password login. The 
   </tr>
 </table>
 
-**Run it:** build the image from this repository with `docker build -f server/Dockerfile -t reporoost-server .`, then start it with the compose file in [server/README.md](server/README.md). Keep it on your LAN or VPN, or put an HTTPS reverse proxy in front.
+**Run it:** pull `ghcr.io/are-gar/reporoost-server:latest` (published with every server release) and start it with the compose file in [server/README.md](server/README.md); updating is a pull and a recreate. Keep it on your LAN or VPN, or put an HTTPS reverse proxy in front.
 
 Not in the server yet: star sync, the duplicates view and merging, picking tag colours, and renaming or deleting a tag in every project.
 

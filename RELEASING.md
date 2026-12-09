@@ -21,11 +21,18 @@ The APK is signed with the key in `android\signing\` (created by the first build
 
 ## Server
 
-1. Bump the version, add a `## [Server X.Y.Z]` section to `CHANGELOG.md`, commit.
-2. Build the image from the repository root: `docker build -f server/Dockerfile -t reporoost-server:X.Y.Z .`
-3. Deploy: change the image tag in the compose file and `docker compose up -d`. `/data` keeps the list, the cache and the sessions across updates.
+1. Bump the version, add a `## [Server X.Y.Z]` section to `CHANGELOG.md`, commit and push.
+2. Tag and push the tag: `git tag -a server-vX.Y.Z -m "Server X.Y.Z" && git push fork server-vX.Y.Z`.
+   The **Server image** workflow (`.github/workflows/server-image.yml`) builds `server/Dockerfile`,
+   checks the tag against `server/Cargo.toml`, and pushes `ghcr.io/are-gar/reporoost-server:X.Y.Z`,
+   `:X.Y` and `:latest` (linux/amd64), then pulls it back and asks `/healthz`. To republish an
+   existing tag: Actions > Server image > Run workflow.
+3. Deploy: `docker compose pull && docker compose up -d` (with `:latest`), or change the pinned tag
+   first. In Dockhand: Stacks > reporoost > Redeploy with *Re-pull images*. `/data` keeps the list,
+   the cache and the sessions across updates.
 
-There is no registry: the image is built where it runs (or built once and moved with `docker save` / `docker load`).
+Building by hand still works: `docker build -f server/Dockerfile -t reporoost-server:X.Y.Z .` from the
+repository root.
 
 ## Troubleshooting
 

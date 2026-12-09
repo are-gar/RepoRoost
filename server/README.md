@@ -20,9 +20,18 @@ notifications from the server itself (the Android app's server mode notifies).
 it then shows and changes the server's list. It signs in with `POST /api/login` and sends the session
 as `Authorization: Bearer`. Sessions in use renew themselves.
 
-## Build
+## Get the image
 
-From the repository root (the server needs `core/`):
+Each `server-vX.Y.Z` release is published to GitHub Container Registry:
+
+```sh
+docker pull ghcr.io/are-gar/reporoost-server:latest     # or a pinned version, e.g. :0.3.0
+```
+
+Tags: `X.Y.Z`, `X.Y` and `latest` (linux/amd64). To update, pull and recreate:
+`docker compose pull && docker compose up -d` (in Dockhand: Redeploy the stack with *Re-pull images*).
+
+Or build it yourself from the repository root (the server needs `core/`):
 
 ```sh
 docker build -f server/Dockerfile -t reporoost-server:0.3.0 .
@@ -35,7 +44,7 @@ Locally without Docker: `cargo build --release -p reporoost-server`.
 ```yaml
 services:
   reporoost:
-    image: reporoost-server:0.3.0
+    image: ghcr.io/are-gar/reporoost-server:latest   # or :0.3.0 to pin
     container_name: reporoost
     restart: unless-stopped
     ports:
