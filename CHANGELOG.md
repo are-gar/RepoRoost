@@ -11,6 +11,7 @@
 
 ## [Android 1.7.0] - 2026-12-09
 
+- **Welcome page** on the first start: *Sync with my RepoRoost server* (opens the server sign-in; *Back* returns to the welcome) or *Use the app on its own* (a list on the phone). Shown only on a fresh install, so updating with a list of your own, or already connected to a server, skips it. Laid out in two columns when held sideways, and works with a controller. Either choice can be changed later in Settings > Server.
 - **All projects** on the tab band, right after New releases (and in the sidebar when held sideways): every project from every tab, each naming its tab. It is a filter: your tabs do not change, and a project added while it is shown goes to Main. Check for updates, pull to refresh and X on a controller check everything there. L1 / R1 include it.
 - **Add to Obtainium** is now a full-width marigold button right under *Mark as seen / Release / Repo* in the details sheet (before, it sat at the end of a row you had to scroll sideways), and it is in the hold-A menu for controllers. As before it shows only when Obtainium is installed.
 - In server mode both work against the server (needs server 0.3.0 for adding to Main from All projects; older servers list All projects but add to the tab shown).

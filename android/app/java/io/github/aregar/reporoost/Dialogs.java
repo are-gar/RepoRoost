@@ -159,6 +159,12 @@ final class Dialogs {
      * from there, or disconnect and use the list on this phone again (it is kept while connected).
      */
     static void showServer(MainActivity a) {
+        showServer(a, null);
+    }
+
+    /** The server dialog; {@code onCancel} (if set) runs when it is closed without connecting
+     *  (the Welcome page uses it to come back). */
+    static void showServer(MainActivity a, Runnable onCancel) {
         if (Remote.on()) {
             new AlertDialog.Builder(a)
                     .setTitle("RepoRoost server")
@@ -197,8 +203,16 @@ final class Dialogs {
                 .setTitle("Connect to a server")
                 .setView(a.scroll(box))
                 .setPositiveButton("Connect", null) // set below, so a failed attempt keeps the dialog open
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(onCancel == null ? "Cancel" : "Back", null)
                 .create();
+        boolean[] connected = {false};
+        if (onCancel != null) {
+            d.setOnDismissListener(x -> {
+                if (!connected[0] && !a.isDestroyed()) {
+                    onCancel.run();
+                }
+            });
+        }
         d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             v.setEnabled(false);
             status.setText("Connecting\u2026");
@@ -210,6 +224,7 @@ final class Dialogs {
                         return;
                     }
                     if (r.optBoolean("ok")) {
+                        connected[0] = true;
                         d.dismiss();
                         a.serverChanged(r.optString("message"));
                     } else {

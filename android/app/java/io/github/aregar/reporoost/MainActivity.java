@@ -193,6 +193,10 @@ public class MainActivity extends Activity {
         loadSettings();
         handleIntent(getIntent());
         refresh();
+        if (state == null && needsWelcome()) {
+            showWelcome();
+            return; // nothing to check yet
+        }
         // in server mode the server checks on its own schedule
         if (!Remote.on() && state == null && Core.run("getSettings", null).optBoolean("checkOnLaunch", true) && Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal") > 0) {
             startCheck(null, true);
@@ -272,6 +276,144 @@ public class MainActivity extends Activity {
     }
 
     /** The rooster before the title in the top bar. */
+    // -------------------------------------------------------------------------
+    // Welcome (first start)
+    // -------------------------------------------------------------------------
+    private static final String PREF_WELCOMED = "welcomed";
+    /** The Welcome page while it is open. */
+    private android.app.Dialog welcome;
+
+    /** A fresh install: never welcomed, not connected to a server, and no projects on the phone.
+     *  Someone updating from an older version with a list of their own is not asked. */
+    private boolean needsWelcome() {
+        if (Core.prefs(this).getBoolean(PREF_WELCOMED, false)) {
+            return false;
+        }
+        boolean fresh = !Remote.on() && Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal") == 0;
+        if (!fresh) {
+            welcomed(); // an existing user: never ask
+        }
+        return fresh;
+    }
+
+    private void welcomed() {
+        Core.prefs(this).edit().putBoolean(PREF_WELCOMED, true).apply();
+    }
+
+    /**
+     * The Welcome page on the first start: use the list of an existing RepoRoost server (the Docker
+     * web version), or use the app on its own with a list on this phone. Full screen, navy, with the
+     * rooster; either choice can be changed later in Settings > Server.
+     */
+    void showWelcome() {
+        android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        welcome = d;
+        d.setCancelable(false);
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        // sideways (handhelds): the welcome on the left, the two choices on the right, all on one screen
+        boolean wide = dm.widthPixels > dm.heightPixels;
+
+        LinearLayout intro = new LinearLayout(this);
+        intro.setOrientation(LinearLayout.VERTICAL);
+        intro.setGravity(Gravity.CENTER_HORIZONTAL);
+        android.widget.ImageView logo = new android.widget.ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wide ? 80 : 112), dp(wide ? 80 : 112));
+        lp.bottomMargin = dp(wide ? 12 : 18);
+        intro.addView(logo, lp);
+        TextView title = text("Welcome!", wide ? 26 : 30, look.barFg, true);
+        title.setGravity(Gravity.CENTER);
+        intro.addView(title);
+        TextView sub = text("RepoRoost tells you when the projects you follow on GitHub, GitLab, Codeberg, Gitea "
+                + "and Forgejo publish a new release.\n\nDo you already run a RepoRoost server (the Docker version)?", 15, look.barMuted, false);
+        sub.setSingleLine(false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setLineSpacing(0, 1.2f);
+        sub.setPadding(0, dp(10), 0, wide ? 0 : dp(26));
+        intro.addView(sub);
+
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        TextView sync = welcomeButton("Sync with my RepoRoost server",
+                "Show and change the server's list here. The server checks for updates on its own schedule.", true);
+        TextView solo = welcomeButton("Use the app on its own",
+                "Keep a list on this phone. Add projects with +, share a link from your browser, or import a list.", false);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.bottomMargin = dp(12);
+        choices.addView(sync, bp);
+        choices.addView(solo, new LinearLayout.LayoutParams(bp));
+        TextView later = text("You can change this any time in Settings \u2192 Server.", 13, look.barMuted, false);
+        later.setSingleLine(false);
+        later.setGravity(Gravity.CENTER);
+        later.setPadding(0, dp(10), 0, 0);
+        choices.addView(later);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(28), dp(wide ? 20 : 36), dp(28), dp(wide ? 20 : 28));
+        if (wide) {
+            LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            half.setMarginEnd(dp(28));
+            box.addView(intro, half);
+            box.addView(choices, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        } else {
+            box.addView(intro);
+            box.addView(choices, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        sync.setOnClickListener(v -> {
+            d.dismiss();
+            // Back in the server dialog returns here; connecting ends the welcome
+            Dialogs.showServer(this, this::showWelcome);
+        });
+        solo.setOnClickListener(v -> {
+            welcomed();
+            d.dismiss();
+            message = "Welcome! Tap + to add a project, or share a link to RepoRoost from your browser.";
+            refresh();
+        });
+
+        // centred, at most 480 dp wide (900 sideways), scrolling on small screens
+        LinearLayout centre = new LinearLayout(this);
+        centre.setGravity(Gravity.CENTER);
+        centre.addView(box, new LinearLayout.LayoutParams(Math.min(dm.widthPixels, dp(wide ? 900 : 480)), ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView sv = new ScrollView(this);
+        noFocusShade(sv);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(look.bar);
+        sv.addView(centre, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        d.setContentView(sv);
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setStatusBarColor(look.bar);
+            w.setNavigationBarColor(look.bar);
+        }
+        d.show();
+        if (!listView.isInTouchMode()) {
+            sync.requestFocus(); // a controller starts on the first choice
+        }
+    }
+
+    /** A big choice on the Welcome page: a bold first line and an explanation under it. */
+    private TextView welcomeButton(String head, String explain, boolean primary) {
+        TextView b = new TextView(this);
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(head);
+        sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, head.length(), 0);
+        sb.setSpan(new android.text.style.RelativeSizeSpan(1.15f), 0, head.length(), 0);
+        sb.append("\n").append(explain);
+        b.setText(sb);
+        b.setTextSize(14);
+        b.setLineSpacing(0, 1.15f);
+        b.setTextColor(primary ? look.accentFg : look.barFg);
+        b.setPadding(dp(18), dp(14), dp(18), dp(14));
+        b.setBackground(primary ? round(look.accent, 0, 16) : round(0x1affffff, 0x40ffffff, 16));
+        b.setFocusable(true);
+        b.setClickable(true);
+        focusRing(b, 16, look.barFg);
+        return b;
+    }
+
     private void showLogo() {
         if (getActionBar() == null) {
             return;
@@ -325,6 +467,7 @@ public class MainActivity extends Activity {
 
     /** Settings > Server: connected or disconnected. */
     void serverChanged(String msg) {
+        welcomed(); // connected or disconnected: the Welcome page is never needed again
         message = msg == null ? "" : msg;
         Core.prefs(this).edit().remove(CheckJob.P_SERVER_SEEN).apply();
         lastView = new JSONObject();
@@ -431,6 +574,11 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        if (welcome != null && welcome.isShowing()) {
+            // the Welcome page is laid out for the screen's width: lay it out again
+            welcome.dismiss();
+            ui.post(this::showWelcome);
+        }
         if (sideLayout(c) == side || search == null) {
             return;
         }

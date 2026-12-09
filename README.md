@@ -60,6 +60,7 @@ Not in the server yet: star sync, the duplicates view and merging, picking tag c
 
 The same list on your phone or gaming handheld. It works upright or sideways, and with Obtainium.
 
+- **Welcome page** on the first start: sync with your RepoRoost server, or use the app on its own (change it later in Settings > *Server...*).
 - **New releases** and **All projects** lead the tab band under the top bar, followed by your tabs. Tap one to show it, swipe the list sideways for the next tab, long-press a tab for its menu. Under *All projects*, each project names its tab, and a project you add goes to Main.
 - **Tap a project** for its details sheet: the new release, *Mark as seen*, the release page and repository, **Add to Obtainium**, the release notes, its tags, and the rest of its actions.
 - **Add to Obtainium**: if you use [Obtainium](https://github.com/ImranR98/Obtainium) to install apps from their releases, the big marigold button under a project's main actions hands it the repository. It shows only when Obtainium is installed; with a controller it is also in the hold-A menu.
