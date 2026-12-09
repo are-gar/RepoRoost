@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
 
     /** The status filters of reporoost-core (STATUS_FILTERS), plus "No tags". Tags are added after them. */
     private static final String[][] FILTERS = {
-        {"all", "All projects"}, {"favorite", "★ Favorites"}, {"update", "Updates available"}, {"error", "Errors"},
+        {"all", "Any status"}, {"favorite", "★ Favorites"}, {"update", "Updates available"}, {"error", "Errors"},
         {"ok", "Up to date"}, {"none", "No releases"}, {"duplicate", "Possible duplicates"}, {"untagged", "No tags"},
     };
 
@@ -128,6 +128,9 @@ public class MainActivity extends Activity {
     private String themeName = "system";
     /** "New releases" is shown: every project with an update, from every tab. */
     private boolean allNew;
+    /** "All projects" is shown: every project from every tab, as a filter. The tab shown stays
+     *  selected underneath, and projects added now go to Main (as from New releases). */
+    private boolean allTabs;
     private int allUpdates;
     private boolean hasToken;
     private int updateColor;
@@ -696,7 +699,7 @@ public class MainActivity extends Activity {
             } else if (dragKey != null) {
                 pull.setRefreshing(false);
             } else {
-                startCheck(null, false);
+                startCheck(null, allNew || allTabs);
             }
         });
         main.addView(pull, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -707,7 +710,7 @@ public class MainActivity extends Activity {
     // The list
     // -------------------------------------------------------------------------
     private JSONObject viewArgs() {
-        return Core.args("query", search.getText().toString(), "filter", filter, "allNew", allNew);
+        return Core.args("query", search.getText().toString(), "filter", filter, "allNew", allNew, "allTabs", allTabs);
     }
 
     void refresh() {
@@ -779,14 +782,14 @@ public class MainActivity extends Activity {
         JSONArray t = v.optJSONArray("tabs");
         fillTabs(t == null ? new JSONArray() : t);
         int total = v.optInt("total");
-        if (total == 0 && v.optInt("allTotal") > 0) {
+        if (total == 0 && v.optInt("allTotal") > 0 && !allTabs) {
             empty.setText(currentTab.isEmpty()
                     ? "Nothing left in Main: every project is in one of your tabs.\n\nTap + to add one, or open a project and choose Move to tab \u2192 Main."
                     : "No projects in " + currentTab + " yet.\n\nOpen a project and choose Move to tab, or add one while this tab is shown.");
             empty.setVisibility(View.VISIBLE);
         } else if (total == 0) {
             empty.setText("No projects yet.\n\nTap + to add one: paste a GitHub, GitLab, Codeberg, Gitea or Forgejo link "
-                    + "(or share a link to RepoRoost from your browser).\n\nAlready using RepoRoost on Windows? Use Export there, "
+                    + "(or share a link to RepoRoost from your browser).\n\nHave a RepoRoost server? Settings \u2192 Server connects to it; or Export there, "
                     + "then menu → Import here.");
             empty.setVisibility(View.VISIBLE);
         } else if (list.isEmpty() && allNew) {
@@ -802,6 +805,8 @@ public class MainActivity extends Activity {
             String summary = (tabs.length() <= 1 ? "" : (currentTab.isEmpty() ? "Main" : currentTab) + ": ") + total + (total == 1 ? " project" : " projects");
             if (allNew) {
                 summary = "New releases: " + list.size() + (list.size() == 1 ? " project" : " projects") + " with an update, in every tab";
+            } else if (allTabs) {
+                summary = "All projects: " + (list.size() == total ? "" : list.size() + " of ") + total + (total == 1 ? " project" : " projects");
             } else if (v.optBoolean("wide")) {
                 summary = list.size() + " of " + v.optInt("allTotal") + " projects (all tabs)";
             } else if (list.size() != total) {
@@ -839,21 +844,37 @@ public class MainActivity extends Activity {
         news.setTag("\u0000new");
         news.setOnClickListener(v -> {
             allNew = !allNew;
+            allTabs = false;
             message = "";
             refresh();
         });
         tabBox.addView(news);
+        // "All projects": every tab at once, as a filter (projects added here still go to Main)
+        int allCount = 0;
+        for (int i = 0; i < list.length(); i++) {
+            allCount += list.optJSONObject(i).optInt("count");
+        }
+        TextView every = tabPill("\u25CE  All projects  " + allCount, 0, allTabs && !allNew, 0);
+        every.setTag("\u0000all");
+        every.setOnClickListener(v -> {
+            allTabs = !allTabs || allNew;
+            allNew = false;
+            message = "";
+            refresh();
+        });
+        tabBox.addView(every);
         for (int i = 0; i < list.length(); i++) {
             JSONObject t = list.optJSONObject(i);
             String name = t.optString("name");
-            boolean on = !allNew && name.equalsIgnoreCase(currentTab);
+            boolean on = !allNew && !allTabs && name.equalsIgnoreCase(currentTab);
             // the tab shown is marigold; the others sit on the navy band with their colour as a dot
             int dot = name.isEmpty() ? 0xffc9d6db : 0xff000000 | t.optInt("rgb", 0x4A5568);
             TextView pill = tabPill(t.optString("label"), t.optInt("updates"), on, dot);
             pill.setTag(name);
             pill.setOnClickListener(v -> {
-                if (allNew) {
+                if (allNew || allTabs) {
                     allNew = false;
+                    allTabs = false;
                     if (name.equalsIgnoreCase(currentTab)) {
                         refresh();
                         return;
@@ -870,6 +891,11 @@ public class MainActivity extends Activity {
             if (on) {
                 selected = pill;
             }
+        }
+        if (allTabs && !allNew) {
+            selected = every;
+        } else if (allNew) {
+            selected = news;
         }
         TextView plus = tabPill(list.length() <= 1 || side ? "+  New tab" : "+", 0, false, 0);
         plus.setTag("\u0000plus");
@@ -962,26 +988,28 @@ public class MainActivity extends Activity {
         selectTab(tabs.optJSONObject(((i + step) % n + n) % n).optString("name"));
     }
 
-    /** L1 / R1 on a controller: the previous / next pill of the band, New releases included. */
+    /** L1 / R1 on a controller: the previous / next pill of the band, New releases and All included. */
     private void cyclePill(int step) {
-        int n = tabs.length() + 1; // New releases, then the tabs
-        int i = 0;
-        if (!allNew) {
+        int n = tabs.length() + 2; // New releases, All projects, then the tabs
+        int i = allNew ? 0 : 1;
+        if (!allNew && !allTabs) {
             for (int k = 0; k < tabs.length(); k++) {
                 if (tabs.optJSONObject(k).optString("name").equalsIgnoreCase(currentTab)) {
-                    i = k + 1;
+                    i = k + 2;
                 }
             }
         }
         int next = ((i + step) % n + n) % n;
         message = "";
-        if (next == 0) {
-            allNew = true;
+        if (next < 2) {
+            allNew = next == 0;
+            allTabs = next == 1;
             refresh();
             return;
         }
-        String name = tabs.optJSONObject(next - 1).optString("name");
+        String name = tabs.optJSONObject(next - 2).optString("name");
         allNew = false;
+        allTabs = false;
         if (name.equalsIgnoreCase(currentTab)) {
             refresh();
         } else {
@@ -1044,6 +1072,11 @@ public class MainActivity extends Activity {
         }
         items.add("Move to tab\u2026");
         acts.add(() -> showMoveDialog(r));
+        Intent obtainium = obtainiumIntent(r.optString("repoUrl"));
+        if (obtainium != null) {
+            items.add("Add to Obtainium");
+            acts.add(() -> openObtainium(obtainium));
+        }
         new AlertDialog.Builder(this)
                 .setTitle(r.optString("title"))
                 .setItems(items.toArray(new String[0]), (d, which) -> acts.get(which).run())
@@ -1474,7 +1507,7 @@ public class MainActivity extends Activity {
             h.date.setTextColor(look.muted);
             fillRelease(h.release, r, fg, false);
             String sub = r.optString("repo");
-            if (r.optBoolean("otherTab") || allNew) {
+            if (r.optBoolean("otherTab") || allNew || allTabs) {
                 sub += " \u00b7 in " + r.optString("tabName");
             }
             h.sub.setText(sub);
@@ -1665,7 +1698,7 @@ public class MainActivity extends Activity {
             cancel.set(true);
             status.setText("Stopping…");
         } else if (!busy) {
-            startCheck(null, false);
+            startCheck(null, allNew || allTabs);
         }
     }
 
@@ -1833,10 +1866,12 @@ public class MainActivity extends Activity {
             return;
         }
         message = "";
+        // from All projects or New releases a new project goes to Main (its tab rule may move it on)
+        final boolean toMain = allTabs || allNew;
         progress.setIndeterminate(true);
         setBusy(true, "Adding " + text.trim() + "…");
         bg.execute(() -> {
-            JSONObject r = Core.run("add", Core.args("text", text, "now", Core.now()));
+            JSONObject r = Core.run("add", Core.args("text", text, "now", Core.now(), "toMain", toMain));
             ui.post(() -> {
                 if (isDestroyed()) {
                     return;
@@ -1975,6 +2010,23 @@ public class MainActivity extends Activity {
         repoBtn.setOnClickListener(v -> openUrl(r.optString("repoUrl")));
         acts.addView(repoBtn, new LinearLayout.LayoutParams(bp));
         box.addView(acts);
+        // Obtainium (installs and updates Android apps from their releases) gets the repository when
+        // it is on the phone: a full-width button of its own, right under the main actions
+        Intent obtainium = obtainiumIntent(r.optString("repoUrl"));
+        if (obtainium != null) {
+            TextView ob = sheetButton("\u2B07  Add to Obtainium", false);
+            ob.setTextColor(look.accentFg);
+            ob.setBackground(round(look.accent, 0, 12));
+            ob.setTypeface(Typeface.DEFAULT_BOLD);
+            focusRing(ob, 12, look.barFg);
+            ob.setOnClickListener(v -> {
+                d.dismiss();
+                openObtainium(obtainium);
+            });
+            LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+            op.setMargins(pad, dp(8), pad, 0);
+            box.addView(ob, op);
+        }
         box.addView(divider(dp(14)));
 
         // the release notes: read now with a token, else on request
@@ -2042,26 +2094,19 @@ public class MainActivity extends Activity {
         LinearLayout moreBox = new LinearLayout(this);
         moreBox.setOrientation(LinearLayout.HORIZONTAL);
         moreBox.setPadding(pad, dp(10), pad, dp(16));
-        // Obtainium (installs and updates Android apps from their releases) gets the repository when
-        // it is on the phone: the button is left out otherwise
-        Intent obtainium = obtainiumIntent(r.optString("repoUrl"));
-        String[] labels = {"Tags", "Move to tab", "Rename", r.optBoolean("favorite") ? "\u2605 Favorite" : "\u2606 Favorite", "Check now", "Add to Obtainium", "Remove"};
+        String[] labels = {"Tags", "Move to tab", "Rename", r.optBoolean("favorite") ? "\u2605 Favorite" : "\u2606 Favorite", "Check now", "Remove"};
         Runnable[] actions = {
             () -> showTagsDialog(r),
             () -> showMoveDialog(r),
             () -> showRenameDialog(r),
             () -> act("favorite", Core.args("key", key)),
             () -> startCheck(Collections.singletonList(key), false),
-            () -> openObtainium(obtainium),
             () -> confirm("Remove " + r.optString("title") + "?", "It is removed from RepoRoost (nothing changes on the server).", "Remove",
                     () -> act("remove", Core.args("key", key))),
         };
         for (int i = 0; i < labels.length; i++) {
             if (!update && labels[i].equals("Check now")) {
                 continue; // already the main button
-            }
-            if (obtainium == null && labels[i].equals("Add to Obtainium")) {
-                continue;
             }
             TextView b = smallButton(labels[i], i == labels.length - 1 ? look.error : look.fg);
             Runnable act = actions[i];

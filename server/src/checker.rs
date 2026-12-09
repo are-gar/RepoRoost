@@ -22,6 +22,9 @@ struct Progress {
 
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress { running: false, done: 0, total: 0, updates: 0, errors: 0, current: String::new() });
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// When the scheduler last started a daily check ("Check daily at"), so one that ends without a
+/// full check (rate limit, stopped) is not started again every 30 seconds.
+static LAST_DAILY: Mutex<String> = Mutex::new(String::new());
 
 fn prog() -> std::sync::MutexGuard<'static, Progress> {
     PROGRESS.lock().unwrap_or_else(|e| e.into_inner())
@@ -155,7 +158,7 @@ fn run(snapshot: Vec<Project>, full: bool) {
     *prog() = Progress::default();
 }
 
-/// Apply the results to the list (like the Windows app), save, and say how it went.
+/// Apply the results to the list, save, and say how it went.
 fn finish(run: CheckRun, full: bool, rate: Option<i64>, reset: Option<i64>, cached: usize) -> String {
     let now = now_iso();
     let mut g = ops::lock();
@@ -233,8 +236,8 @@ fn finish(run: CheckRun, full: bool, rate: Option<i64>, reset: Option<i64>, cach
     msg + "."
 }
 
-/// The background scheduler: Check on launch, "Check for updates every ...", and the projects a
-/// rate limit left out once it resets. Looks every 30 seconds.
+/// The background scheduler: Check on launch, "Check for updates every ...", "Check daily at ...",
+/// and the projects a rate limit left out once it resets. Looks every 30 seconds.
 pub fn scheduler() {
     std::thread::sleep(Duration::from_secs(5));
     let on_launch = ops::lock().as_ref().is_some_and(|st| st.data.settings.check_on_launch);
@@ -254,6 +257,10 @@ pub fn scheduler() {
                 let _ = ops::save(st);
                 Some(Scope::Keys(keys))
             } else if auto_check_due(&d.settings.last_sync, &now_iso(), d.settings.check_every) {
+                Some(Scope::All)
+            } else if daily_check_due(&d.settings.check_at, &d.settings.last_sync, &LAST_DAILY.lock().unwrap_or_else(|e| e.into_inner()), &now_iso()) {
+                *LAST_DAILY.lock().unwrap_or_else(|e| e.into_inner()) = now_iso();
+                println!("Daily check ({})", d.settings.check_at.join(", "));
                 Some(Scope::All)
             } else {
                 None

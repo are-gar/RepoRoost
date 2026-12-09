@@ -181,7 +181,8 @@ fn row(p: &Project, colors: &std::collections::BTreeMap<String, usize>) -> Value
 // Operations
 // ---------------------------------------------------------------------------
 /// The list as shown: the current tab's projects that match the search and the filter, plus the
-/// tabs (Main first) with counts, and the tags. `allNew` = New releases (every tab).
+/// tabs (Main first) with counts, and the tags. `allNew` = New releases (every tab); `allTabs` =
+/// All projects (every tab, a filter only: the tab shown and where new projects go stay as they are).
 fn view(args: &Value) -> Value {
     let g = lock();
     let st = match g.as_ref() {
@@ -193,10 +194,11 @@ fn view(args: &Value) -> Value {
     let order = sort_order(&d.projects, &d.settings.sort_col, d.settings.sort_asc);
     let (query, filter, tags_only) = (s(args, "query"), s(args, "filter"), b(args, "tagsOnly"));
     let all_new = b(args, "allNew");
+    let all_tabs = b(args, "allTabs") && !all_new;
     let filter = if all_new { "update" } else if filter.is_empty() { "all" } else { filter };
     let matches = filter_matches_with(&d.projects, query, filter, tags_only, &d.settings.dup_ignored);
     // a tag chip lists that tag from every tab; "Search all tabs" widens a search or filter
-    let wide = all_new || tags_only || (d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all")));
+    let wide = all_new || all_tabs || tags_only || (d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all")));
     let rows: Vec<Value> = order
         .into_iter()
         .filter(|&i| matches[i] && listed_in(&d.projects[i], tab, wide, true))
@@ -216,8 +218,9 @@ fn view(args: &Value) -> Value {
     json!({
         "ok": true,
         "rows": rows,
-        "total": stats[i].0,
-        "updates": stats[i].1,
+        "total": if all_tabs { d.projects.len() } else { stats[i].0 },
+        "updates": if all_tabs { d.projects.iter().filter(|p| has_update(p)).count() } else { stats[i].1 },
+        "allTabs": all_tabs,
         "allTotal": d.projects.len(),
         "tab": tab,
         "tabs": tabs,
@@ -306,8 +309,9 @@ fn add(args: &Value) -> Value {
         favorite: false,
         tags: if st.data.settings.topics_as_tags { clean_tags(info.topics.iter().map(|t| t.as_str())) } else { Vec::new() },
         topics: info.topics.clone(),
-        // added while a tab is shown: it goes into that tab
-        tab: Some(st.data.settings.tab.clone()).filter(|t| !t.is_empty()),
+        // added while a tab is shown: it goes into that tab; from All projects or New releases
+        // (`toMain`) into Main, where its tab rule may move it on
+        tab: Some(st.data.settings.tab.clone()).filter(|t| !t.is_empty() && !b(args, "toMain")),
         extra: Default::default(),
     };
     if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {
@@ -541,7 +545,7 @@ fn import_text(args: &Value) -> Value {
     saved(st, msg + " Check for updates to refresh them.")
 }
 
-/// The export file (same format as the Windows and Android apps; never the token).
+/// The export file (same format as the Android app; never the token).
 pub fn export_text() -> Result<(String, usize), String> {
     let g = lock();
     let st = g.as_ref().ok_or("The project list is not loaded.")?;
@@ -561,6 +565,7 @@ fn get_settings() -> Value {
                 "ok": true,
                 "checkOnLaunch": s.check_on_launch,
                 "checkEvery": s.check_every,
+                "checkAt": s.check_at.join(", "),
                 "intervals": CHECK_INTERVALS.iter().map(|&h| json!([h, interval_text(h)])).collect::<Vec<_>>(),
                 "topicsAsTags": s.topics_as_tags,
                 "updateColor": update_color_index(&s.update_color),
@@ -590,6 +595,12 @@ fn set_settings(args: &Value) -> Value {
     if let Some(v) = args.get("checkEvery").and_then(|v| v.as_u64()) {
         s.check_every = if CHECK_INTERVALS.contains(&(v as u32)) { v as u32 } else { 0 };
     }
+    if let Some(v) = args.get("checkAt").and_then(|v| v.as_str()) {
+        match parse_check_times(v) {
+            Ok(t) => s.check_at = t,
+            Err(e) => return err(e),
+        }
+    }
     if let Some(v) = args.get("topicsAsTags").and_then(|v| v.as_bool()) {
         s.topics_as_tags = v;
     }
@@ -606,6 +617,36 @@ fn set_settings(args: &Value) -> Value {
     let quiet = b(args, "quiet");
     let r = saved(st, if quiet { String::new() } else { "Settings saved.".into() });
     r
+}
+
+/// Save the auto-tag rules typed in the Tag rules dialog ("Tags: words" per line); with `applyAll`
+/// also tag every project they match now (otherwise they apply to projects added from now on).
+fn set_rules(args: &Value) -> Value {
+    let (rules, errors) = parse_rules_text(s(args, "text"));
+    if !errors.is_empty() {
+        let more = if errors.len() > 5 { format!(" ... and {} more", errors.len() - 5) } else { String::new() };
+        return err(format!("Not saved: {}{} Write each rule as  Tags: words  for example  Port, Games: recomp*, native port", errors[..errors.len().min(5)].join(" "), more));
+    }
+    let mut g = lock();
+    let st = match g.as_mut() {
+        Some(st) => st,
+        None => return not_open(),
+    };
+    let d = &mut st.data;
+    d.settings.tag_rules = rules;
+    let mut msg = format!("Saved {}.", plural(d.settings.tag_rules.len(), "auto-tag rule"));
+    if b(args, "applyAll") {
+        let plan = plan_rules(&d.projects, &d.settings.tag_rules);
+        for (i, _) in &plan {
+            apply_rules(&mut d.projects[*i], &d.settings.tag_rules);
+        }
+        let moved = apply_tab_rules(&mut d.projects, &d.settings.tabs, None);
+        msg.push_str(&format!(" Tagged {} now.", plural(plan.len(), "project")));
+        if moved > 0 {
+            msg.push_str(&format!(" {} moved from Main by tab rules.", plural(moved, "project")));
+        }
+    }
+    saved(st, msg)
 }
 
 pub fn dispatch(op: &str, args: &Value) -> Value {
@@ -646,6 +687,7 @@ pub fn dispatch(op: &str, args: &Value) -> Value {
         },
         "getSettings" => get_settings(),
         "setSettings" => set_settings(args),
+        "setRules" => set_rules(args),
         "about" => json!({
             "ok": true, "name": APP_NAME, "version": env!("CARGO_PKG_VERSION"), "coreVersion": APP_VERSION, "url": REPO_URL,
             "tagColorNames": TAG_COLOR_NAMES, "tabColors": TAB_COLORS, "filters": STATUS_FILTERS, "noTags": NO_TAGS_TERM,

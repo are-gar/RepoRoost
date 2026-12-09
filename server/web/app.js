@@ -10,8 +10,8 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-// Tag pill colours (src/ui/tags.rs), avatar colours (src/ui/side.rs), update highlight colours
-// (src/ui.rs: light, dark) - the same as the Windows and Android apps.
+// Tag pill colours, avatar colours and update highlight colours (light, dark): the same as the
+// Android app's (MainActivity.java, Look.java).
 const TAG_COLORS = [
   ["#a7e3b0", "#14532d"], ["#fbd38d", "#6b4000"], ["#a9cdf7", "#123f7a"], ["#cdb9f5", "#45247f"],
   ["#f6a8b4", "#7f1d2d"], ["#9ee0d6", "#0b4f48"], ["#fbbf94", "#7c3410"], ["#d1d5db", "#374151"],
@@ -65,6 +65,7 @@ const state = {
   view: null,
   about: null,
   allNew: false,
+  allTabs: false, // All projects: every tab, as a filter (the tab shown and where new projects go stay)
   query: "",
   tagsOnly: false,
   chip: null, // the tag chip that filters the list ("" = No tags)
@@ -110,7 +111,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { ap
 
 // ------------------------------------------------------------------ loading
 async function refresh() {
-  const args = { query: state.query, filter: state.filter, allNew: state.allNew, tagsOnly: state.tagsOnly };
+  const args = { query: state.query, filter: state.filter, allNew: state.allNew, allTabs: state.allTabs, tagsOnly: state.tagsOnly };
   const v = await api("view", args);
   if (!v.ok) {
     if (v.message) setStatus(v.message);
@@ -125,7 +126,7 @@ function schedule() {
   clearTimeout(state.timer);
   const running = state.view && state.view.check && state.view.check.running;
   // fast while a check runs; otherwise now and then (scheduled checks, other devices)
-  state.timer = setTimeout(refresh, running ? 1200 : 60000);
+  state.timer = setTimeout(() => (drag ? schedule() : refresh()), running ? 1200 : 60000);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -140,11 +141,18 @@ function render() {
   // sidebar: New releases, tabs, tags
   $("newRel").classList.toggle("active", state.allNew);
   $("newCount").textContent = v.allUpdates ? String(v.allUpdates) : "";
+  $("allProj").classList.toggle("active", state.allTabs && state.chip === null);
+  $("allCount").textContent = String(v.allTotal);
+  const scoped = state.allTabs && !state.allNew && state.chip === null;
+  $("scopeAll").setAttribute("aria-pressed", String(scoped));
+  $("scopeTab").setAttribute("aria-pressed", String(!scoped && !state.allNew && state.chip === null));
+  $("scopeTab").textContent = v.tab ? v.tab : "Main";
   const tabs = $("tabs");
   tabs.replaceChildren();
   for (const t of v.tabs) {
     const b = el("button", "side-row");
-    b.classList.toggle("active", !state.allNew && !state.chip && state.chip !== "" && v.tab.toLowerCase() === t.name.toLowerCase());
+    b.classList.toggle("active", !state.allNew && !state.allTabs && state.chip === null && v.tab.toLowerCase() === t.name.toLowerCase());
+    b.dataset.tab = t.name;
     const d = el("span", "dot");
     d.style.background = hex(t.rgb);
     const cnt = el("span", "cnt");
@@ -181,9 +189,9 @@ function render() {
 
   // header
   const tabLabel = v.tab ? v.tab : "Main";
-  let title = state.allNew ? "New releases" : state.chip === "" ? "No tags" : state.chip ? "Tag: " + state.chip : tabLabel;
+  let title = state.allNew ? "New releases" : state.chip === "" ? "No tags" : state.chip ? "Tag: " + state.chip : state.allTabs ? "All projects" : tabLabel;
   $("tabTitle").textContent = title;
-  $("tabCount").textContent = state.allNew || state.chip !== null
+  $("tabCount").textContent = state.allNew || state.chip !== null || ((state.query || state.filter !== "all") && state.allTabs)
     ? `${v.rows.length} shown`
     : `${v.total} projects${v.updates ? ", " + v.updates + " with an update" : ""}`;
   document.title = v.allUpdates ? `(${v.allUpdates}) RepoRoost` : "RepoRoost";
@@ -221,6 +229,7 @@ function render() {
 
 function rowEl(r) {
   const li = el("li", "row");
+  li.dataset.key = r.key;
   li.classList.toggle("update", r.update);
   li.classList.toggle("sel", state.selected === r.key);
   li.tabIndex = 0;
@@ -248,7 +257,11 @@ function rowEl(r) {
     right.append(el("span", "ver", r.release));
   }
   if (r.published && r.published !== "-") right.append(el("span", "muted small", r.published));
-  li.append(avatar(r.name), main, right);
+  const grip = el("span", "grip", "⋮⋮");
+  grip.title = "Drag to move it in the list, or onto a tab";
+  grip.addEventListener("pointerdown", (e) => startDrag(e, r, li));
+  grip.addEventListener("click", (e) => e.stopPropagation());
+  li.append(grip, avatar(r.name), main, right);
   const open = () => select(r.key);
   li.addEventListener("click", open);
   li.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
@@ -325,6 +338,7 @@ function select(key) {
 
 async function selectTab(name) {
   state.allNew = false;
+  state.allTabs = false;
   state.chip = null;
   state.tagsOnly = false;
   if (state.query && state.query.startsWith("tag:")) state.query = "";
@@ -357,6 +371,110 @@ async function run(op, args, after) {
   return r;
 }
 
+// ------------------------------------------------------------------ drag and drop
+// The handle (⋮⋮) on a row: drag the project before or after another row (your own order, as on
+// Android), or onto a tab in the sidebar (on phones: the bar of tabs that shows at the top) to move
+// it there. Pointer events, so it works with a mouse, a pen and a finger alike.
+let drag = null;
+
+function startDrag(e, r, li) {
+  if (e.button !== 0 || drag) return;
+  e.preventDefault();
+  const rect = li.getBoundingClientRect();
+  const ghost = li.cloneNode(true);
+  ghost.classList.add("ghost");
+  // a narrower copy that follows the pointer (also sideways, onto the sidebar)
+  ghost.style.width = Math.min(rect.width, 460) + "px";
+  ghost.style.left = rect.left + "px";
+  ghost.style.top = rect.top + "px";
+  document.body.append(ghost);
+  li.classList.add("lifted");
+  document.body.classList.add("drag");
+  drag = { key: r.key, tab: r.tab || "", li, ghost, dx: e.clientX - rect.left, dy: e.clientY - rect.top, target: null, pointer: e.pointerId };
+  // phones: the tabs as drop targets (the sidebar is hidden)
+  const bar = $("dropTabs");
+  bar.replaceChildren();
+  for (const t of state.view.tabs) {
+    const b = el("button", null, "→ " + t.label);
+    b.type = "button";
+    b.dataset.tab = t.name;
+    bar.append(b);
+  }
+  bar.hidden = false;
+  addEventListener("pointermove", moveDrag);
+  addEventListener("pointerup", dropDrag);
+  addEventListener("pointercancel", cancelDrag);
+  drag.timer = setInterval(autoScroll, 16);
+}
+
+function clearMarks() {
+  document.querySelectorAll(".drop-before,.drop-after,.drop-on").forEach((x) => x.classList.remove("drop-before", "drop-after", "drop-on"));
+}
+
+function moveDrag(e) {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  drag.ghost.style.top = e.clientY - drag.dy + "px";
+  drag.ghost.style.left = e.clientX - drag.dx + "px";
+  drag.y = e.clientY;
+  clearMarks();
+  drag.target = null;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const tab = under && under.closest("[data-tab]");
+  if (tab) {
+    tab.classList.add("drop-on");
+    drag.target = { tab: tab.dataset.tab };
+    return;
+  }
+  const row = under && under.closest(".list .row");
+  if (row && row !== drag.li) {
+    const rr = row.getBoundingClientRect();
+    const after = e.clientY > rr.top + rr.height / 2;
+    row.classList.add(after ? "drop-after" : "drop-before");
+    drag.target = { key: row.dataset.key, after };
+  }
+}
+
+// near the top or bottom of the list while dragging: scroll it
+function autoScroll() {
+  if (!drag || drag.y === undefined) return;
+  const list = $("list");
+  const r = list.getBoundingClientRect();
+  const edge = 48;
+  if (drag.y < r.top + edge) list.scrollTop -= Math.ceil((r.top + edge - drag.y) / 4);
+  else if (drag.y > r.bottom - edge) list.scrollTop += Math.ceil((drag.y - (r.bottom - edge)) / 4);
+}
+
+function endDrag() {
+  if (!drag) return;
+  clearInterval(drag.timer);
+  removeEventListener("pointermove", moveDrag);
+  removeEventListener("pointerup", dropDrag);
+  removeEventListener("pointercancel", cancelDrag);
+  drag.ghost.remove();
+  drag.li.classList.remove("lifted");
+  document.body.classList.remove("drag");
+  $("dropTabs").hidden = true;
+  clearMarks();
+  const d = drag;
+  drag = null;
+  return d;
+}
+
+function cancelDrag() { endDrag(); }
+
+async function dropDrag(e) {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const d = endDrag();
+  const t = d.target;
+  if (!t) return;
+  if (t.tab !== undefined) {
+    if (t.tab.toLowerCase() === d.tab.toLowerCase()) return setStatus("It is already in that tab.");
+    await run("moveToTab", { keys: d.key, name: t.tab });
+  } else if (t.key) {
+    await run("reorder", { key: d.key, target: t.key, after: t.after });
+  }
+}
+
 // ------------------------------------------------------------------ dialogs
 function dialog(title, build, buttons) {
   return new Promise((resolve) => {
@@ -364,7 +482,8 @@ function dialog(title, build, buttons) {
     $("dlgTitle").textContent = title;
     const body = $("dlgBody");
     body.replaceChildren();
-    const get = build ? build(body) : () => null;
+    // a dialog that only shows text (confirmDlg) has no value: build returns nothing
+    const get = (build && build(body)) || (() => null);
     const bar = $("dlgButtons");
     bar.replaceChildren();
     for (const [label, value, cls] of buttons) {
@@ -490,6 +609,12 @@ async function settings() {
     for (const [h, t] of s.intervals) { const o = el("option", null, t); o.value = h; every.append(o); }
     every.value = s.checkEvery;
     row("Check for updates", every);
+    const at = el("input");
+    at.type = "text";
+    at.value = s.checkAt || "";
+    at.placeholder = "e.g. 07:00 or 07:00, 19:30";
+    at.autocomplete = "off";
+    row("Check daily at (24-hour times, server time; empty = off)", at);
     const launch = check("Check when the server starts", s.checkOnLaunch);
     const wide = check("A search or filter looks in every tab", s.searchAllTabs);
     const topics = check("New projects get their GitHub topics as tags", s.topicsAsTags);
@@ -500,19 +625,42 @@ async function settings() {
     b.append(el("p", "muted small", s.hasToken
       ? "GitHub token: set on the server (checks use GraphQL, 5,000 API calls an hour)."
       : "GitHub token: none. Put one in the server's github_token secret file and restart the container for faster checks."));
-    if (s.rules) b.append(el("p", "muted small", "Auto-tag rules: " + s.rules.split("\n").length + " (edit them in the Windows app and import)."));
-    return () => ({ checkEvery: +every.value, checkOnLaunch: launch.checked, searchAllTabs: wide.checked, topicsAsTags: topics.checked, updateColor: +color.value });
-  }, [["About", "about"], ["Cancel", null], ["Save", "ok", "primary"]]);
+    b.append(el("p", "muted small", "Auto-tag rules: " + (s.rules ? s.rules.split("\n").length : "none") + ". Tag rules ... edits them."));
+    return () => ({ checkEvery: +every.value, checkAt: at.value, checkOnLaunch: launch.checked, searchAllTabs: wide.checked, topicsAsTags: topics.checked, updateColor: +color.value });
+  }, [["About", "about"], ["Tag rules ...", "rules"], ["Cancel", null], ["Save", "ok", "primary"]]);
   if (!r) return;
   if (r.button === "about") return about();
-  run("setSettings", r.value);
+  if (r.button === "rules") return tagRules(s.rules);
+  const res = await run("setSettings", r.value);
+  if (!res.ok) settings(); // a time that could not be read: the message is on the status line
+}
+
+async function tagRules(text) {
+  const r = await dialog("Auto-tag rules", (b) => {
+    b.append(el("p", "muted small", "One rule per line:  Tags: words.  A project whose name, description or topics contain one of the words gets the tags. A word ending in * matches its start (recomp* = recompiled, recompilation). Lines starting with # are ignored."));
+    const t = el("textarea");
+    t.value = text || "";
+    t.rows = 10;
+    t.placeholder = "Port, Games: recomp*, native port\nEmulator: emulator, emulation";
+    t.spellcheck = false;
+    b.append(t);
+    const w = el("label", "check");
+    const all = el("input");
+    all.type = "checkbox";
+    w.append(all, "Also tag every project in the list that matches now");
+    b.append(w);
+    return () => ({ text: t.value, applyAll: all.checked });
+  }, [["Cancel", null], ["Save", "ok", "primary"]]);
+  if (!r) return;
+  const res = await run("setRules", r.value);
+  if (!res.ok) tagRules(r.value.text);
 }
 
 async function about() {
   const a = state.about;
   await dialog("About", (b) => {
     b.append(el("p", null, `${a.name} server ${a.version} (core ${a.coreVersion})`));
-    b.append(el("p", "muted", "Tracks new releases of the projects you follow on GitHub, GitLab, Codeberg, Gitea, Forgejo and self-hosted servers. The same list format as the Windows and Android apps."));
+    b.append(el("p", "muted", "Tracks new releases of the projects you follow on GitHub, GitLab, Codeberg, Gitea, Forgejo and self-hosted servers. The same list format as the Android app (which can also connect to this server)."));
     const l = el("a", null, a.url);
     l.href = a.url; l.target = "_blank"; l.rel = "noopener noreferrer";
     b.append(l);
@@ -542,7 +690,17 @@ function closeSide() { $("side").classList.remove("open"); $("scrim").hidden = t
 function wire() {
   $("menuBtn").addEventListener("click", openSide);
   $("scrim").addEventListener("click", closeSide);
-  $("newRel").addEventListener("click", () => { state.allNew = !state.allNew; state.chip = null; state.tagsOnly = false; closeSide(); refresh(); });
+  $("newRel").addEventListener("click", () => { state.allNew = !state.allNew; state.allTabs = false; state.chip = null; state.tagsOnly = false; closeSide(); refresh(); });
+  const showAll = (on) => {
+    state.allTabs = on;
+    state.allNew = false;
+    if (state.chip !== null) { state.chip = null; state.tagsOnly = false; state.query = $("search").value; }
+    closeSide();
+    refresh();
+  };
+  $("allProj").addEventListener("click", () => showAll(!(state.allTabs && state.chip === null)));
+  $("scopeAll").addEventListener("click", () => showAll(true));
+  $("scopeTab").addEventListener("click", () => showAll(false));
   $("addTab").addEventListener("click", async () => {
     const n = await prompt("New tab", "Name", "");
     if (n && n.trim()) run("addTab", { name: n.trim() }, (r) => api("selectTab", { name: r.name }));
@@ -553,14 +711,15 @@ function wire() {
     if (!text) return;
     $("addInput").disabled = true;
     setStatus("Adding " + text + " ...");
-    const r = await run("add", { text });
+    // from All projects or New releases a new project goes to Main (its tab rule may move it on)
+    const r = await run("add", { text, toMain: state.allTabs || state.allNew });
     $("addInput").disabled = false;
     if (r.ok) $("addInput").value = "";
     $("addInput").focus();
   });
   $("checkBtn").addEventListener("click", () => {
     if (state.view && state.view.check && state.view.check.running) run("stop");
-    else startCheck(state.allNew ? { all: true } : {});
+    else startCheck(state.allNew || state.allTabs ? { all: true } : {});
   });
   let typing;
   $("search").addEventListener("input", () => {
@@ -629,6 +788,7 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && document.activeElement.tagName !== "INPUT" && !$("dlg").open) { e.preventDefault(); $("search").focus(); }
+    if (e.key === "Escape" && drag) { endDrag(false); return; }
     if (e.key === "Escape" && !$("dlg").open) { hideMenu(); if (state.selected) { state.selected = null; render(); } closeSide(); }
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

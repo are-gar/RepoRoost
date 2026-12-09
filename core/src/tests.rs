@@ -612,7 +612,7 @@ mod filter_tests {
         assert_eq!(names(&ps, "game", "ok"), ["Game-Launcher"]);
         assert!(names(&ps, "game", "error").is_empty());
         assert_eq!(status_filter_text("error"), "Errors");
-        assert_eq!(status_filter_text("???"), "All projects");
+        assert_eq!(status_filter_text("???"), "Any status");
     }
 
     #[test]
@@ -2002,6 +2002,36 @@ fn schedule_times() {
     assert_eq!(interval_text(0), "Off");
     assert_eq!(interval_text(6), "Every 6 hours");
     assert_eq!(interval_text(24), "Once a day");
+}
+
+#[test]
+fn daily_check_times() {
+    assert_eq!(parse_check_times("19:30, 7:00;7:00 ").unwrap(), vec!["07:00", "19:30"]);
+    assert_eq!(parse_check_times("").unwrap(), Vec::<String>::new());
+    assert!(parse_check_times("7am").is_err());
+    assert!(parse_check_times("24:00").is_err());
+    assert!(parse_check_times("07:60").is_err());
+    assert!(parse_check_times("007:00").is_err());
+    let t = vec!["07:00".to_string()];
+    // before 7: not yet; after 7 with the last check yesterday: due; once checked: not again today
+    assert!(!daily_check_due(&t, "2026-12-08T07:00:05", "", "2026-12-09T06:59:59"));
+    assert!(daily_check_due(&t, "2026-12-08T07:00:05", "", "2026-12-09T07:00:00"));
+    assert!(daily_check_due(&t, "", "", "2026-12-09T15:00:00"), "server started late: catches up");
+    assert!(!daily_check_due(&t, "2026-12-09T07:00:10", "", "2026-12-09T07:30:00"));
+    // a failed attempt (rate limit: no last_sync) is not retried every 30 seconds
+    assert!(!daily_check_due(&t, "2026-12-08T07:00:05", "2026-12-09T07:00:01", "2026-12-09T07:30:00"));
+    // a manual check at 06:00 does not count for 07:00
+    assert!(daily_check_due(&t, "2026-12-09T06:00:00", "", "2026-12-09T07:00:30"));
+    let two = vec!["07:00".to_string(), "19:00".to_string()];
+    assert!(daily_check_due(&two, "2026-12-09T07:00:10", "", "2026-12-09T19:00:01"));
+    assert!(!daily_check_due(&[], "", "", "2026-12-09T19:00:01"));
+    // stored and read back; junk dropped
+    let mut d = Data::default();
+    d.settings.check_at = t.clone();
+    let back = parse_data(&data_to_json(&d)).unwrap();
+    assert_eq!(back.settings.check_at, t);
+    let junk = parse_data(r#"{"projects":[],"settings":{"check_at":["nope"]}}"#).unwrap();
+    assert!(junk.settings.check_at.is_empty());
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //!   Sessions are random 256-bit cookies (HttpOnly, SameSite=Strict), kept across restarts.
 //! * The GitHub token (optional) is read from `REPOROOST_TOKEN_FILE`; it never reaches the browser
 //!   and is never written to projects.json.
-//! * The list is `$REPOROOST_DATA/projects.json`, the same format as the Windows and Android apps.
+//! * The list is `$REPOROOST_DATA/projects.json`, the same format as the Android app.
 //! * Checks run on the server (checker.rs), also on a schedule.
 //!
 //! Environment: REPOROOST_DATA (/data), REPOROOST_LISTEN (0.0.0.0:8080),

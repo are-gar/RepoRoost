@@ -18,6 +18,7 @@
   <div class="brand"><img src="/logo.png" alt="" width="32" height="32"><span>RepoRoost</span></div>
   <nav class="side-scroll">
     <button id="newRel" class="side-row"><span class="dot marigold"></span><span class="lbl">New releases</span><span class="cnt" id="newCount"></span></button>
+    <button id="allProj" class="side-row"><span class="dot all"></span><span class="lbl">All projects</span><span class="cnt" id="allCount"></span></button>
     <div class="side-h"><span>Tabs</span><button id="addTab" class="mini" title="New tab">+</button></div>
     <div id="tabs"></div>
     <div class="side-h"><span>Tags</span></div>
@@ -46,6 +47,10 @@
     <button id="checkBtn" class="primary">Check for updates</button>
   </header>
   <div class="toolbar">
+    <div class="scope" role="group" aria-label="Show">
+      <button id="scopeTab" type="button" aria-pressed="true">This tab</button>
+      <button id="scopeAll" type="button" aria-pressed="false">All projects</button>
+    </div>
     <input id="search" type="search" placeholder="Search  (tag:name, no:tags)" autocomplete="off" spellcheck="false">
     <select id="filter" aria-label="Show"></select>
     <select id="sort" aria-label="Sort by"></select>
@@ -53,6 +58,7 @@
   </div>
   <div id="progress" hidden><div class="bar"><div id="barFill"></div></div></div>
   <div id="status" class="status"></div>
+  <div id="dropTabs" class="drop-tabs" hidden></div>
   <ul id="list" class="list"></ul>
   <div id="empty" class="empty" hidden></div>
 </main>

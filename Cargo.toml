@@ -1,37 +1,16 @@
 [workspace]
-members = [".", "core", "android/rust", "server"]
-# A plain `cargo build` / `cargo test` is the Windows app and the core; the Android bridge is built
-# by android/build.ps1 for the Android targets, the web server (server/) by its Dockerfile or
-# `cargo build -p reporoost-server`.
-default-members = [".", "core"]
+resolver = "2"
+# RepoRoost: the core (logic shared by every front end), the Android app's JNI bridge (built by
+# android/build.ps1 for the Android targets) and the self-hosted web server (server/, Docker).
+members = ["core", "android/rust", "server"]
+# A plain `cargo build` / `cargo test` is the core and the server.
+default-members = ["core", "server"]
 
-# The Windows app's version (also the core's, and the Git tag v<version>). The Android app has its
-# own, in android/rust/Cargo.toml.
+# The core's version (APP_VERSION). The Android app and the server have their own, in
+# android/rust/Cargo.toml and server/Cargo.toml.
 [workspace.package]
-version = "1.5.0"
+version = "1.6.0"
 edition = "2021"
-
-# The Windows app. The platform-neutral logic lives in core/ (crate reporoost-core).
-[package]
-name = "github-release-tracker"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-reporoost-core = { path = "core" }
-serde_json = "1"
-windows-sys = { version = "0.60", features = [
-  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
-  "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Time",
-  "Win32_System_DataExchange", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Ole",
-  "Win32_Networking_WinHttp", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls",
-  "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
-  "Win32_UI_HiDpi", "Win32_Storage_FileSystem", "Win32_System_Threading",
-  "Win32_Globalization", "Win32_System_Diagnostics_Debug", "Win32_System_SystemInformation", "Win32_UI_Input", "Win32_Security_Cryptography",
-] }
-
-[build-dependencies]
-embed-resource = "3"
 
 [profile.release]
 opt-level = "s"
@@ -39,7 +18,3 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
-
-[[bin]]
-name = "RepoRoost"
-path = "src/main.rs"

@@ -1,7 +1,8 @@
 name: CI
 
-# Every push and pull request: the core's tests, the Windows exe, and the Android APK (built
-# exactly as android/build.ps1 builds it locally, without Gradle). Nothing is released from here.
+# Every push and pull request: the core's tests, the server (Rust build and Docker image), and the
+# Android APK (built exactly as android/build.ps1 builds it locally, without Gradle). Nothing is
+# released or pushed from here.
 on:
   push:
     branches: [main, starred-sync]
@@ -28,28 +29,24 @@ jobs:
       - name: Check the Android bridge compiles
         run: cargo check -p reporoost-android --locked
 
-  windows:
-    name: Windows exe
-    runs-on: windows-latest
+  server:
+    name: Server (Docker image)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Rust toolchain
+      - name: Build the image (server/Dockerfile)
+        run: docker build -f server/Dockerfile -t reporoost-server:ci .
+      - name: Start it and ask /healthz
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Build
-        run: cargo build --release --locked
-      - name: Check the exe
-        shell: pwsh
-        run: |
-          $size = (Get-Item target/release/RepoRoost.exe).Length
-          Write-Host "RepoRoost.exe: $size bytes"
-          if ($size -lt 100000) { throw "exe is suspiciously small" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RepoRoost-windows-ci
-          path: target/release/RepoRoost.exe
-          retention-days: 14
+          mkdir -p ci/data ci/secrets
+          echo "ci-password-123" > ci/secrets/pw
+          : > ci/secrets/token
+          sudo chown -R 1000:1000 ci
+          docker run -d --name rr -p 18080:8080 -v "$PWD/ci/data:/data" \
+            -v "$PWD/ci/secrets/pw:/run/secrets/reporoost_password:ro" \
+            -v "$PWD/ci/secrets/token:/run/secrets/github_token:ro" reporoost-server:ci
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:18080/healthz && exit 0; sleep 1; done
+          docker logs rr; exit 1
 
   android:
     name: Android APK

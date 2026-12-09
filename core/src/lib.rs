@@ -181,10 +181,10 @@ const PROJECT_KEYS: [&str; 20] = [
     "seen_id", "seen_tag", "last_checked", "error", "custom_name", "starred", "favorite", "tags", "topics", "tab",
 ];
 /// The settings this version reads; anything else goes to `Settings::extra`.
-const SETTINGS_KEYS: [&str; 24] = [
+const SETTINGS_KEYS: [&str; 25] = [
     "token", "token_protected", "check_on_launch", "theme", "sort_col", "sort_asc", "github_user", "last_sync",
     "search_tags", "topics_as_tags", "stars_two_way", "update_color", "tag_colors", "window", "tag_rules", "dup_ignored", "min_version",
-    "tabs", "tab", "search_all_tabs", "check_every", "tray", "resume_keys", "resume_at",
+    "tabs", "tab", "search_all_tabs", "check_every", "tray", "resume_keys", "resume_at", "check_at",
 ];
 /// Unknown fields kept per object: at most this many, and at most this many bytes of JSON in all
 /// (an imported file cannot make the list huge).
@@ -321,6 +321,9 @@ pub struct Settings {
     /// Check every project every this many hours while the app runs (0 = off; Windows).
     #[serde(skip_serializing_if = "is_zero")]
     pub check_every: u32,
+    /// Check every project daily at these local times ("HH:MM", sorted; the server).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub check_at: Vec<String>,
     /// Keep running in the notification area when the window is closed or minimized (Windows).
     #[serde(skip_serializing_if = "is_false")]
     pub tray: bool,
@@ -337,7 +340,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), tabs: Vec::new(), tab: String::new(), search_all_tabs: false, check_every: 0, tray: false, resume_keys: Vec::new(), resume_at: 0, extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
+        Settings { token: String::new(), token_protected: String::new(), tag_rules: Vec::new(), dup_ignored: Vec::new(), tabs: Vec::new(), tab: String::new(), search_all_tabs: false, check_every: 0, check_at: Vec::new(), tray: false, resume_keys: Vec::new(), resume_at: 0, extra: Default::default(), check_on_launch: true, theme: String::new(), sort_col: String::new(), sort_asc: true, github_user: String::new(), last_sync: String::new(), search_tags: false, topics_as_tags: false, stars_two_way: false, update_color: String::new(), tag_colors: Default::default(), window: None }
     }
 }
 
@@ -696,7 +699,7 @@ pub fn status_kind(p: &Project) -> &'static str {
 
 /// Choices of the status filter: (value, menu text). "all" shows everything.
 pub const STATUS_FILTERS: [(&str, &str); 7] = [
-    ("all", "All projects"),
+    ("all", "Any status"),
     ("favorite", "\u{2605} Favorites"),
     ("update", "Updates available"),
     ("error", "Errors"),
@@ -1221,6 +1224,13 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.tab = clean_tab_name(&str_field(s.get("tab"), 100));
         data.settings.search_all_tabs = s.get("search_all_tabs") == Some(&Value::Bool(true));
         data.settings.check_every = s.get("check_every").and_then(|v| v.as_u64()).map_or(0, |h| h.min(24 * 7) as u32);
+        data.settings.check_at = match s.get("check_at") {
+            Some(Value::Array(a)) => {
+                let text: Vec<&str> = a.iter().filter_map(|t| t.as_str()).take(24).collect();
+                parse_check_times(&text.join(",")).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         data.settings.tray = s.get("tray") == Some(&Value::Bool(true));
         data.settings.resume_keys = match s.get("resume_keys") {
             Some(Value::Array(a)) => a.iter().filter_map(|k| k.as_str()).filter(|k| k.len() <= 400).map(String::from).take(MAX_PROJECTS).collect(),

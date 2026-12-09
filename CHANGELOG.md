@@ -1,5 +1,25 @@
 # Changelog
 
+## [Server 0.3.0] - 2026-12-09
+
+- **Check daily at** (Settings): check every project at one or more times of day, such as `07:00` or `07:00, 19:30` (24-hour, the server's time zone, `TZ`). A server that was off at that time checks once when it is back the same day; a daily check cut short by the rate limit is not retried until the next time (the projects it missed are checked when the limit resets). Stored as `check_at` in `projects.json`.
+- **All projects**: a sidebar row under New releases, and a *Main | All projects* switch above the list (on phones too), list every project from every tab, each with its tab named. It is a filter: the tab shown and the tabs themselves do not change, and a project added while it is shown goes to Main (as from New releases). Check for updates there checks everything.
+- **Drag and drop**: every row has a handle (⋮⋮). Drag it between rows to rearrange the list (it switches to *My order*), or onto a tab in the sidebar to move the project there. On a phone a bar of tabs appears at the top while dragging. Works with a mouse, a pen or a finger; Esc cancels.
+- **Auto-tag rules editor** (Settings > *Tag rules ...*), with *Also tag every project that matches now*. Until now rules could only be edited in the Windows app.
+- Fixed: **Remove did nothing** (nor did *Delete tab*, *Mark all as seen* and *Import*). Their confirmation dialogs threw an error on the confirming button, so the action never ran. The dialog code expected every dialog to return a value; the plain confirmation ones do not.
+- The status filter's first choice is called *Any status* (it was *All projects*, which now means every tab).
+
+## [Android 1.7.0] - 2026-12-09
+
+- **All projects** on the tab band, right after New releases (and in the sidebar when held sideways): every project from every tab, each naming its tab. It is a filter: your tabs do not change, and a project added while it is shown goes to Main. Check for updates, pull to refresh and X on a controller check everything there. L1 / R1 include it.
+- **Add to Obtainium** is now a full-width marigold button right under *Mark as seen / Release / Repo* in the details sheet (before, it sat at the end of a row you had to scroll sideways), and it is in the hold-A menu for controllers. As before it shows only when Obtainium is installed.
+- In server mode both work against the server (needs server 0.3.0 for adding to Main from All projects; older servers list All projects but add to the tab shown).
+- The status filter's first choice is called *Any status*.
+
+## Windows discontinued - 2026-12-09
+
+RepoRoost continues as the Docker server and the Android app only. The Windows app (`src/`, `build.bat`, its CI job and screenshots) was removed from the repository; Windows 1.5.0 stays available on the Releases page, and its source in the Git history (tag v1.5.0). To move a list: Export in the Windows app, Import on the server or in the Android app. Features that only the Windows app had: star sync (one- and two-way), the duplicates view and merging, picking tag colours, renaming or deleting a tag everywhere (Tag settings), the tray icon. The core library keeps their logic.
+
 ## [Android 1.6.0] - 2026-12-08
 
 Android only; Windows stays at 1.5.0. Needs a RepoRoost server 0.2.0 or newer for server mode.

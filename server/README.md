@@ -1,18 +1,20 @@
 # RepoRoost server (Docker)
 
-RepoRoost as a self-hosted web app: the same list and the same core (`reporoost-core`) as the
-Windows and Android apps, with a browser UI for PC and phone and checks that run on the server.
+RepoRoost as a self-hosted web app: the same list format and the same core (`reporoost-core`) as
+the Android app, with a browser UI for PC and phone and checks that run on the server.
 
-**Features (0.1.0, 0.2.0):** list, New releases, tabs (add, rename, colour, order, tab rules,
-delete), tag chips and No tags, search (`tag:name`, `no:tags`), filters, sorting, add by URL or
+**Features (0.1.0 to 0.3.0):** list, New releases, All projects (every tab, as a filter), tabs
+(add, rename, colour, order, tab rules, delete), tag chips and No tags, search (`tag:name`,
+`no:tags`), filters, sorting, drag and drop (rearrange, or drop on a tab), add by URL or
 `owner/repo` (GitHub, GitLab, Codeberg, Gitea, Forgejo), Check for updates / Stop with progress,
-Mark as seen, release notes, tags, rename, favourites, move to tab, remove, Import (merge /
-replace) and Export, settings, light / dark theme. Checks: GraphQL batches with a token, parallel
-requests, ETag cache, resume after the rate limit, scheduled checks ("Check for updates every ...")
-and Check on launch.
+Mark as seen, release notes, tags, rename, favourites, move to tab, remove, auto-tag rules,
+Import (merge / replace) and Export, settings, light / dark theme. Checks: GraphQL batches with a
+token, parallel requests, ETag cache, resume after the rate limit, and on a schedule: *Check daily
+at* (for example `07:00`, or several times), *Check for updates every ...* hours, and Check on
+launch.
 
-Not yet: star sync, duplicate merging, editing auto-tag rules and tag colours (they come along in
-an imported list and are applied), notifications.
+Not yet: star sync, duplicate merging, picking tag colours, renaming a tag everywhere,
+notifications from the server itself (the Android app's server mode notifies).
 
 **Android app (1.6.0+):** Settings > Server... connects the app to this server (address and password);
 it then shows and changes the server's list. It signs in with `POST /api/login` and sends the session
@@ -23,7 +25,7 @@ as `Authorization: Bearer`. Sessions in use renew themselves.
 From the repository root (the server needs `core/`):
 
 ```sh
-docker build -f server/Dockerfile -t reporoost-server:0.1.0 .
+docker build -f server/Dockerfile -t reporoost-server:0.3.0 .
 ```
 
 Locally without Docker: `cargo build --release -p reporoost-server`.
@@ -33,13 +35,13 @@ Locally without Docker: `cargo build --release -p reporoost-server`.
 ```yaml
 services:
   reporoost:
-    image: reporoost-server:0.1.0
+    image: reporoost-server:0.3.0
     container_name: reporoost
     restart: unless-stopped
     ports:
       - "7878:8080"              # LAN / VPN only - do not expose it to the internet
     environment:
-      - TZ=Europe/Berlin         # local time for timestamps
+      - TZ=Europe/Berlin         # local time: timestamps and "Check daily at"
     volumes:
       - ./data:/data             # owned by UID 1000
     secrets:

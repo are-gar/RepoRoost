@@ -331,6 +331,40 @@ pub fn auto_check_due(last: &str, now: &str, every_hours: u32) -> bool {
     }
 }
 
+/// Daily check times (the server's "Check daily at"): "7:00, 19:30" -> ["07:00", "19:30"], sorted,
+/// without repeats. Separators: commas, semicolons or spaces. Err(message) names the first bad one.
+pub fn parse_check_times(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+        let bad = || format!("\"{}\" is not a time. Use 24-hour times such as 07:00 or 19:30.", part);
+        let (h, m) = part.split_once(':').ok_or_else(bad)?;
+        let (h, m): (u32, u32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+        if h > 23 || m > 59 || part.len() > 5 {
+            return Err(bad());
+        }
+        out.push(format!("{:02}:{:02}", h, m));
+    }
+    out.sort();
+    out.dedup();
+    if out.len() > 24 {
+        return Err("At most 24 daily check times.".into());
+    }
+    Ok(out)
+}
+
+/// Is a daily check due? True when one of `times` ("HH:MM", local) has passed today and neither the
+/// last full check (`last_sync`) nor the last scheduled attempt (`last_try`, "" = none) was at or
+/// after it. A server started after 07:00 that missed it catches up the same day, once.
+pub fn daily_check_due(times: &[String], last_sync: &str, last_try: &str, now: &str) -> bool {
+    let Some(now_s) = iso_seconds(now) else { return false };
+    let today = now.get(0..10).unwrap_or("");
+    let since = iso_seconds(last_sync).unwrap_or(i64::MIN).max(iso_seconds(last_try).unwrap_or(i64::MIN));
+    times.iter().any(|t| match iso_seconds(&format!("{}T{}:00", today, t)) {
+        Some(slot) => now_s >= slot && since < slot,
+        None => false,
+    })
+}
+
 /// Choices for "Check for updates every ..." (hours; 0 = off).
 pub const CHECK_INTERVALS: [u32; 6] = [0, 1, 3, 6, 12, 24];
 

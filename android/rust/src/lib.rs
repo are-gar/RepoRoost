@@ -346,10 +346,12 @@ fn view(args: &Value) -> Value {
     let (query, filter) = (s(args, "query"), s(args, "filter"));
     // "New releases": every project with an update, from every tab
     let all_new = args.get("allNew").and_then(|v| v.as_bool()).unwrap_or(false);
+    // "All projects": every tab, as a filter (the tab shown and where new projects go stay)
+    let all_tabs = args.get("allTabs").and_then(|v| v.as_bool()).unwrap_or(false) && !all_new;
     let filter = if all_new { "update" } else { filter };
     let matches = filter_matches_with(&d.projects, query, filter, false, &d.settings.dup_ignored);
     // "Search all tabs": a search or filter looks in every tab
-    let wide = all_new || (d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all")));
+    let wide = all_new || all_tabs || (d.settings.search_all_tabs && (!query.trim().is_empty() || !(filter.is_empty() || filter == "all")));
     let rows: Vec<Value> = order
         .into_iter()
         .filter(|&i| matches[i] && listed_in(&d.projects[i], tab, wide, true))
@@ -369,9 +371,10 @@ fn view(args: &Value) -> Value {
     json!({
         "ok": true,
         "rows": rows,
-        // in the current tab
-        "total": stats[i].0,
-        "updates": stats[i].1,
+        // in the current tab (All projects: in every tab)
+        "total": if all_tabs { d.projects.len() } else { stats[i].0 },
+        "updates": if all_tabs { d.projects.iter().filter(|p| has_update(p)).count() } else { stats[i].1 },
+        "allTabs": all_tabs,
         "allTotal": d.projects.len(),
         "tab": tab,
         "tabs": tabs,
@@ -453,8 +456,9 @@ fn add(env: &mut JNIEnv, args: &Value) -> Value {
         favorite: false,
         tags: if st.data.settings.topics_as_tags { clean_tags(info.topics.iter().map(|t| t.as_str())) } else { Vec::new() },
         topics: info.topics.clone(),
-        // added while a tab is shown: it goes into that tab
-        tab: Some(st.data.settings.tab.clone()).filter(|t| !t.is_empty()),
+        // added while a tab is shown: it goes into that tab; from All projects or New releases
+        // (`toMain`) into Main, where its tab rule may move it on
+        tab: Some(st.data.settings.tab.clone()).filter(|t| !t.is_empty() && !args.get("toMain").and_then(|v| v.as_bool()).unwrap_or(false)),
         extra: Default::default(),
     };
     if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {

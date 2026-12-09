@@ -1,37 +1,36 @@
-# Releasing (Rust edition)
+# Releasing
 
-The Windows version lives in **one place**: `version = "X.Y.Z"` under `[workspace.package]` in `Cargo.toml`. The window title, About box and `build.bat` all read it. The Git tag must be `v` + that version (for example `v2.0.1`).
+RepoRoost has two front ends, each with **its own version**:
 
-The Android app has **its own version**, `version = "X.Y.Z"` in `android/rust/Cargo.toml` (the APK's version name; its version code is made from it).
+| What | Version in | Changelog section | Git tag |
+|---|---|---|---|
+| Android app | `android/rust/Cargo.toml` (the APK's version name; its version code is made from it) | `## [Android X.Y.Z]` | `android-vX.Y.Z` |
+| Server (Docker) | `server/Cargo.toml` | `## [Server X.Y.Z]` | `server-vX.Y.Z` |
+| Core library | `[workspace.package]` in `Cargo.toml` (shown as "core" in About) | mentioned in the others | none |
 
-## Release steps
+After changing a version, run `cargo build` once (and `cargo check -p reporoost-android`) so `Cargo.lock`
+picks it up, and commit `Cargo.lock` too: the builds use `--locked`.
 
-1. Change `version` in `Cargo.toml` (and the same numbers in `app.rc` and `app.manifest` if you want the exe's file properties to match).
-2. Add a `## [X.Y.Z]` section at the top of `CHANGELOG.md`.
-3. Run `cargo build` once so `Cargo.lock` picks up the new version, and commit `Cargo.lock` too (the build uses `--locked`).
-4. Commit and push everything to GitHub.
-5. Build the exe, with **one** of:
-   - **Local:** double-click `build.bat`. Output: `dist\RepoRoost.exe`, `.sha256`, and `release-notes-vX.Y.Z.md`.
-   - **GitHub Actions:** *Actions > Build Windows exe > Run workflow*, then download the artifact `RepoRoost-windows` from the finished run.
-6. Run the exe once. Check that the title bar shows the new version.
-7. On GitHub: *Releases > Draft a new release*. Tag `vX.Y.Z` (create it on publish), title `vX.Y.Z`, paste the notes file, attach `RepoRoost.exe`, publish.
+## Android
 
-The workflow never creates or edits a Release, so it cannot overwrite your exe.
+1. Bump the version, add an `## [Android X.Y.Z]` section to `CHANGELOG.md`, commit.
+2. Run `build-android.bat`. Output: `dist\RepoRoost-Android-X.Y.Z.apk` and its `.sha256`.
+3. Tag `android-vX.Y.Z` and publish a GitHub release with the APK and its `.sha256` attached.
 
-## Troubleshooting the build
+The APK is signed with the key in `android\signing\` (created by the first build, never committed). **Keep a backup of that folder**: an update signed with another key will not install over the app already on a phone.
+
+## Server
+
+1. Bump the version, add a `## [Server X.Y.Z]` section to `CHANGELOG.md`, commit.
+2. Build the image from the repository root: `docker build -f server/Dockerfile -t reporoost-server:X.Y.Z .`
+3. Deploy: change the image tag in the compose file and `docker compose up -d`. `/data` keeps the list, the cache and the sessions across updates.
+
+There is no registry: the image is built where it runs (or built once and moved with `docker save` / `docker load`).
+
+## Troubleshooting
 
 | Message | Fix |
 |---|---|
 | `cargo not found` | Install Rust from https://rustup.rs, then open a new window |
-| ``linker `link.exe` not found`` | Install *Build Tools for Visual Studio*, workload *Desktop development with C++* |
-| `RC.EXE` / `could not embed the resources` | Same workload; tick a Windows 10/11 SDK |
 | `the lock file needs to be updated` | Run `cargo build` once (without `--locked`) and commit `Cargo.lock` |
-| Windows SmartScreen warns about the exe | The exe is not code-signed. Compare its SHA-256 with the one in the release notes |
-
-## Android
-
-1. Change `version` in `android/rust/Cargo.toml` when the Android app changes, and add an `## [Android X.Y.Z]` section to `CHANGELOG.md`.
-2. Run `build-android.bat`. Output: `dist\RepoRoost-Android-X.Y.Z.apk` and its `.sha256`.
-3. Attach the APK to the GitHub release.
-
-The APK is signed with the key in `android\signing\` (created by the first build, never committed). **Keep a backup of that folder**: an update signed with another key will not install over the app already on a phone.
+| APK does not install over the old one | It was signed with a different key: build with the backed-up `android\signing\` |
