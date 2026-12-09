@@ -138,11 +138,27 @@ fn cookie_value(req: &Request, name: &str) -> Option<String> {
     })
 }
 
+/// The session id a request carries: the cookie (browser) or `Authorization: Bearer` (the app).
+fn session_id(req: &Request) -> Option<String> {
+    if let Some(id) = cookie_value(req, COOKIE) {
+        return Some(id);
+    }
+    req.headers().iter().find(|h| h.field.equiv("Authorization")).and_then(|h| h.value.as_str().strip_prefix("Bearer ").map(|s| s.trim().to_string()))
+}
+
+/// Is the request signed in? A session in use is renewed once less than half its time is left, so
+/// a browser or phone used now and then never has to sign in again.
 fn signed_in(req: &Request) -> bool {
-    let Some(id) = cookie_value(req, COOKIE) else { return false };
-    let g = auth();
-    let Some(a) = g.as_ref() else { return false };
-    a.sessions.get(&id).is_some_and(|&exp| exp > unix_secs())
+    let Some(id) = session_id(req) else { return false };
+    let mut g = auth();
+    let Some(a) = g.as_mut() else { return false };
+    let now = unix_secs();
+    let Some(exp) = a.sessions.get(&id).copied().filter(|&e| e > now) else { return false };
+    if exp - now < SESSION_DAYS * 86400 / 2 {
+        a.sessions.insert(id, now + SESSION_DAYS * 86400);
+        save_sessions(a);
+    }
+    true
 }
 
 /// Check a login attempt. Ok(session id) or Err(message for the login page).
@@ -168,7 +184,7 @@ fn login(password: &str) -> Result<String, &'static str> {
 }
 
 fn logout(req: &Request) {
-    if let Some(id) = cookie_value(req, COOKIE) {
+    if let Some(id) = session_id(req) {
         if let Some(a) = auth().as_mut() {
             a.sessions.remove(&id);
             save_sessions(a);
@@ -265,6 +281,25 @@ fn handle(mut req: Request) {
                 Err(m) if m.starts_with("Too many") => redirect(req, "/login?e=2", None),
                 Err(_) => redirect(req, "/login?e=1", None),
             }
+        }
+        // the Android app signs in with JSON and keeps the session id (sent as Bearer)
+        (Method::Post, "/api/login") => {
+            let ours = req.headers().iter().any(|h| h.field.equiv("X-RepoRoost") && h.value.as_str() == "1");
+            let body = read_body(&mut req).unwrap_or_default();
+            let args: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let reply = if !ours {
+                serde_json::json!({ "ok": false, "message": "Forbidden." })
+            } else {
+                match login(args.get("password").and_then(|v| v.as_str()).unwrap_or("")) {
+                    Ok(id) => serde_json::json!({ "ok": true, "token": id, "version": env!("CARGO_PKG_VERSION"), "days": SESSION_DAYS }),
+                    Err(m) => serde_json::json!({ "ok": false, "message": m }),
+                }
+            };
+            json_reply(req, &reply);
+        }
+        (Method::Post, "/api/logout") if signed_in(&req) => {
+            logout(&req);
+            json_reply(req, &serde_json::json!({ "ok": true }));
         }
         _ if !signed_in(&req) => {
             if path.starts_with("/api/") {

@@ -232,6 +232,7 @@ fn view(args: &Value) -> Value {
         "updateColor": update_color_index(&d.settings.update_color),
         "sortCol": d.settings.sort_col,
         "sortAsc": d.settings.sort_asc,
+        "searchAllTabs": d.settings.search_all_tabs,
         "status": status(),
         "check": crate::checker::progress(),
     })
@@ -331,6 +332,28 @@ fn add(args: &Value) -> Value {
         }
     }
     st.data.projects.push(p);
+    saved(st, msg)
+}
+
+/// Drag to rearrange (the Android app): put project `key` just before `target` (or just after it
+/// with `after`). The first drag switches the sort to "manual", starting from the order on screen.
+fn reorder(args: &Value) -> Value {
+    let mut g = lock();
+    let st = match g.as_mut() {
+        Some(st) => st,
+        None => return not_open(),
+    };
+    let s_ = &mut st.data.settings;
+    let mut msg = String::new();
+    if s_.sort_col != "manual" {
+        adopt_order(&mut st.data.projects, &s_.sort_col, s_.sort_asc);
+        s_.sort_col = "manual".into();
+        s_.sort_asc = true;
+        msg = "Now sorted by your own order (Sort by changes it back).".into();
+    }
+    if !move_project(&mut st.data.projects, s(args, "key"), s(args, "target"), b(args, "after")) && msg.is_empty() {
+        return json!({ "ok": true, "message": "" });
+    }
     saved(st, msg)
 }
 
@@ -616,6 +639,11 @@ pub fn dispatch(op: &str, args: &Value) -> Value {
         }),
         "rename" => with_project(args, |p, _| apply_rename(p, s(args, "text")).unwrap_or_default()),
         "import" => import_text(args),
+        "reorder" => reorder(args),
+        "export" => match export_text() {
+            Ok((text, count)) => json!({ "ok": true, "text": text, "count": count }),
+            Err(e) => err(e),
+        },
         "getSettings" => get_settings(),
         "setSettings" => set_settings(args),
         "about" => json!({

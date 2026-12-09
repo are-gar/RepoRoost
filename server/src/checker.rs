@@ -53,7 +53,11 @@ pub enum Scope {
 /// `check` from the web UI: {all: true} or {tab: name}; no arguments = the tab shown.
 pub fn start_from_ui(args: &Value) -> Value {
     let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-    let scope = if all {
+    // the Android app's "Check now" on one project: keys separated by newlines
+    let keys: Vec<String> = args.get("keys").and_then(|v| v.as_str()).unwrap_or("").lines().filter(|k| !k.is_empty()).map(String::from).collect();
+    let scope = if !keys.is_empty() {
+        Scope::Keys(keys)
+    } else if all {
         Scope::All
     } else {
         let tab = match args.get("tab").and_then(|v| v.as_str()) {

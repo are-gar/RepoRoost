@@ -101,6 +101,11 @@ public class MainActivity extends Activity {
     };
 
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    /** Server mode: one thread for the server calls, so they run in the order they were made. */
+    private final ExecutorService net = Executors.newSingleThreadExecutor();
+    /** The last list the server sent (server mode: settings shown in menus come from it). */
+    private JSONObject lastView = new JSONObject();
+    private boolean viewRunning, viewPending;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private EditText search;
@@ -176,6 +181,7 @@ public class MainActivity extends Activity {
         CheckJob.createChannel(this);
         showLogo();
         buildLayout();
+        Remote.load(this);
         JSONObject r = Core.open(this);
         String msg = r.optString("message");
         if (!msg.isEmpty()) {
@@ -184,7 +190,8 @@ public class MainActivity extends Activity {
         loadSettings();
         handleIntent(getIntent());
         refresh();
-        if (state == null && Core.run("getSettings", null).optBoolean("checkOnLaunch", true) && Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal") > 0) {
+        // in server mode the server checks on its own schedule
+        if (!Remote.on() && state == null && Core.run("getSettings", null).optBoolean("checkOnLaunch", true) && Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal") > 0) {
             startCheck(null, true);
         }
     }
@@ -211,6 +218,7 @@ public class MainActivity extends Activity {
             cancel.set(true);
         }
         bg.shutdown();
+        net.shutdown();
         super.onDestroy();
     }
 
@@ -278,7 +286,51 @@ public class MainActivity extends Activity {
     }
 
     void loadSettings() {
-        updateColor = Core.run("getSettings", null).optInt("updateColor", 0);
+        if (!Remote.on()) {
+            updateColor = Core.run("getSettings", null).optInt("updateColor", 0);
+        } // server mode: from each list the server sends (applyView)
+    }
+
+    /**
+     * Run an operation and hand its answer to {@code done} (may be null). Locally right away; in
+     * server mode on the network thread, then {@code done} on the UI thread.
+     */
+    void call(String op, JSONObject args, java.util.function.Consumer<JSONObject> done) {
+        if (!Remote.on()) {
+            JSONObject r = Core.run(op, args);
+            if (done != null) {
+                done.accept(r);
+            }
+            return;
+        }
+        net.execute(() -> {
+            JSONObject r = Core.run(op, args);
+            if (done != null) {
+                ui.post(() -> {
+                    if (!isDestroyed()) {
+                        done.accept(r);
+                    }
+                });
+            }
+        });
+    }
+
+    /** Run an operation, then show its message and refresh the list. */
+    void act(String op, JSONObject args) {
+        call(op, args, this::show);
+    }
+
+    /** Settings > Server: connected or disconnected. */
+    void serverChanged(String msg) {
+        message = msg == null ? "" : msg;
+        Core.prefs(this).edit().remove(CheckJob.P_SERVER_SEEN).apply();
+        lastView = new JSONObject();
+        loadSettings();
+        refresh();
+    }
+
+    private boolean searchAllTabsOn() {
+        return Remote.on() ? lastView.optBoolean("searchAllTabs") : Core.run("getSettings", null).optBoolean("searchAllTabs");
     }
 
     int dp(float v) {
@@ -654,8 +706,65 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------------------
     // The list
     // -------------------------------------------------------------------------
+    private JSONObject viewArgs() {
+        return Core.args("query", search.getText().toString(), "filter", filter, "allNew", allNew);
+    }
+
     void refresh() {
-        JSONObject v = Core.run("view", Core.args("query", search.getText().toString(), "filter", filter, "allNew", allNew));
+        if (!Remote.on()) {
+            applyView(Core.run("view", viewArgs()));
+            return;
+        }
+        if (viewRunning) {
+            viewPending = true; // once more when the current answer is in
+            return;
+        }
+        viewRunning = true;
+        JSONObject args = viewArgs();
+        net.execute(() -> {
+            JSONObject v = Core.run("view", args);
+            ui.post(() -> {
+                viewRunning = false;
+                if (isDestroyed()) {
+                    return;
+                }
+                if (v.optBoolean("ok")) {
+                    applyView(v);
+                } else {
+                    serverProblem(v);
+                }
+                if (viewPending) {
+                    viewPending = false;
+                    refresh();
+                }
+            });
+        });
+    }
+
+    /** Server mode: the server could not be reached, or the session ended. The last list stays. */
+    private void serverProblem(JSONObject v) {
+        if (v.optBoolean("signedOut")) {
+            new AlertDialog.Builder(this)
+                    .setTitle("RepoRoost server")
+                    .setMessage(v.optString("message"))
+                    .setPositiveButton("Connect", (d, w) -> Dialogs.showServer(this))
+                    .setNegativeButton("Later", null)
+                    .show();
+        }
+        if (!busy) {
+            status.setText(v.optString("message"));
+        }
+        if (adapter.getCount() == 0) {
+            empty.setText(v.optString("message") + "\n\nSettings > Server shows the address, or disconnects to use the list on this phone.");
+            empty.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void applyView(JSONObject v) {
+        if (Remote.on()) {
+            lastView = v;
+            updateColor = v.optInt("updateColor", updateColor);
+        }
         allUpdates = v.optInt("allUpdates");
         hasToken = v.optBoolean("hasToken");
         JSONArray rows = v.optJSONArray("rows");
@@ -833,9 +942,9 @@ public class MainActivity extends Activity {
         if (name.equalsIgnoreCase(currentTab)) {
             return;
         }
-        Core.run("selectTab", Core.args("name", name));
+        call("selectTab", Core.args("name", name), null);
         message = "";
-        refresh();
+        refresh(); // in server mode queued after selectTab
     }
 
     /** Swipe on the list: the next (+1) or previous (-1) tab. */
@@ -943,7 +1052,7 @@ public class MainActivity extends Activity {
 
     /** Move a project before (or after) another one in the list, and keep it selected. */
     private void moveRow(String key, String target, boolean after, int newPos) {
-        show(Core.run("reorder", Core.args("key", key, "target", target, "after", after)));
+        act("reorder", Core.args("key", key, "target", target, "after", after));
         listView.requestFocus();
         listView.setSelection(newPos);
     }
@@ -957,21 +1066,20 @@ public class MainActivity extends Activity {
                 .setTitle("New tab")
                 .setMessage("Projects moved into a tab leave Main. Each tab is checked for updates on its own.")
                 .setView(padded(input))
-                .setPositiveButton("Add", (d, w) -> {
-                    JSONObject r = Core.run("addTab", Core.args("name", input.getText().toString()));
+                .setPositiveButton("Add", (d, w) -> call("addTab", Core.args("name", input.getText().toString()), r -> {
                     if (!r.optBoolean("ok")) {
                         show(r);
                         return;
                     }
                     String name = r.optString("name");
                     if (moveKey != null) {
-                        show(Core.run("moveToTab", Core.args("name", name, "keys", moveKey)));
+                        act("moveToTab", Core.args("name", name, "keys", moveKey));
                     } else {
-                        Core.run("selectTab", Core.args("name", name));
+                        call("selectTab", Core.args("name", name), null);
                         message = "Tab " + name + " added. Open a project and choose Move to tab to fill it.";
                         refresh();
                     }
-                })
+                }))
                 .setNegativeButton("Cancel", null)
                 .show();
         input.requestFocus();
@@ -1019,7 +1127,7 @@ public class MainActivity extends Activity {
                             new AlertDialog.Builder(this)
                                     .setTitle("Rename tab")
                                     .setView(padded(input))
-                                    .setPositiveButton("Rename", (d2, w) -> show(Core.run("renameTab", Core.args("name", name, "new", input.getText().toString()))))
+                                    .setPositiveButton("Rename", (d2, w) -> act("renameTab", Core.args("name", name, "new", input.getText().toString())))
                                     .setNegativeButton("Cancel", null)
                                     .show();
                             break;
@@ -1032,12 +1140,12 @@ public class MainActivity extends Activity {
                             break;
                         case 4:
                         case 5:
-                            Core.run("shiftTab", Core.args("name", name, "delta", which == 4 ? -1 : 1));
+                            call("shiftTab", Core.args("name", name, "delta", which == 4 ? -1 : 1), null);
                             refresh();
                             break;
                         default:
                             confirm("Delete the tab " + name + "?", "Its projects go back to Main; only the tab goes.", "Delete",
-                                    () -> show(Core.run("deleteTab", Core.args("name", name))));
+                                    () -> act("deleteTab", Core.args("name", name)));
                     }
                 })
                 .show();
@@ -1062,7 +1170,7 @@ public class MainActivity extends Activity {
             int slot = i;
             v.setOnClickListener(x -> {
                 dlg.dismiss();
-                Core.run("tabColor", Core.args("name", name, "color", slot));
+                call("tabColor", Core.args("name", name, "color", slot), null);
                 refresh();
             });
             box.addView(v);
@@ -1096,7 +1204,7 @@ public class MainActivity extends Activity {
                     if (which == names.size()) {
                         newTab(key);
                     } else {
-                        show(Core.run("moveToTab", Core.args("name", names.get(which), "keys", key)));
+                        act("moveToTab", Core.args("name", names.get(which), "keys", key));
                     }
                 })
                 .show();
@@ -1189,9 +1297,8 @@ public class MainActivity extends Activity {
         }
         boolean after = i >= n;
         String target = adapter.rows.get(after ? n - 1 : i).optString("key");
-        JSONObject r = Core.run("reorder", Core.args("key", key, "target", target, "after", after));
         endDrag();
-        show(r);
+        act("reorder", Core.args("key", key, "target", target, "after", after));
     }
 
     private void endDrag() {
@@ -1231,7 +1338,7 @@ public class MainActivity extends Activity {
                     } else if (name.equalsIgnoreCase(from)) {
                         toast("It is already in " + (name.isEmpty() ? "Main" : name) + ".");
                     } else {
-                        show(Core.run("moveToTab", Core.args("name", name, "keys", key)));
+                        act("moveToTab", Core.args("name", name, "keys", key));
                     }
                     return true;
                 }
@@ -1477,7 +1584,7 @@ public class MainActivity extends Activity {
     private void addMenuItems(Menu m) {
         m.add(0, M_SEEN_ALL, 2, "Mark all as seen");
         m.add(0, M_SORT, 3, "Sort by…");
-        m.add(0, M_ALLTABS, 3, "Search all tabs").setCheckable(true).setChecked(Core.run("getSettings", null).optBoolean("searchAllTabs"));
+        m.add(0, M_ALLTABS, 3, "Search all tabs").setCheckable(true).setChecked(searchAllTabsOn());
         m.add(0, M_IMPORT, 4, "Import…");
         m.add(0, M_EXPORT, 5, "Export…");
         m.add(0, M_SETTINGS, 6, "Settings");
@@ -1513,7 +1620,7 @@ public class MainActivity extends Activity {
                 return true;
             case M_SEEN_ALL:
                 confirm("Mark all as seen?", "Every update in the list counts as seen.", "Mark as seen",
-                        () -> show(Core.run("markSeen", Core.args("keys", ""))));
+                        () -> act("markSeen", Core.args("keys", "")));
                 return true;
             case M_SORT:
                 Dialogs.showSort(this);
@@ -1521,7 +1628,7 @@ public class MainActivity extends Activity {
             case M_ALLTABS: {
                 boolean on = !item.isChecked();
                 item.setChecked(on);
-                Core.run("setSettings", Core.args("searchAllTabs", on));
+                call("setSettings", Core.args("searchAllTabs", on), null);
                 message = on ? "Search all tabs: a search or filter now looks in every tab." : "A search or filter looks in the tab shown.";
                 refresh();
                 return true;
@@ -1530,7 +1637,8 @@ public class MainActivity extends Activity {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT);
                 return true;
             case M_EXPORT:
-                if (adapter.getCount() == 0 && Core.run("view", Core.args("query", "", "filter", "all")).optInt("total") == 0) {
+                if (adapter.getCount() == 0 && (Remote.on() ? lastView.optInt("allTotal")
+                        : Core.run("view", Core.args("query", "", "filter", "all")).optInt("allTotal")) == 0) {
                     toast("There are no projects to export yet.");
                     return true;
                 }
@@ -1585,6 +1693,15 @@ public class MainActivity extends Activity {
      * tab. With no tabs of your own, Main holds everything, so checking it is a full check.
      */
     private void startCheck(List<String> keys, boolean everything) {
+        if (Remote.on()) {
+            if (busy) {
+                toast("A check is already running.");
+                pull.setRefreshing(false);
+                return;
+            }
+            startServerCheck(keys == null && (everything || (currentTab.isEmpty() && tabs.length() <= 1)), keys);
+            return;
+        }
         if (busy || !Checker.running.compareAndSet(false, true)) {
             toast("A check is already running.");
             pull.setRefreshing(false);
@@ -1624,6 +1741,70 @@ public class MainActivity extends Activity {
                 refresh();
             });
         });
+    }
+
+    /**
+     * Server mode: ask the server to check (these projects, every project, or the tab shown) and
+     * follow its progress once a second until it is done. Stop asks the server to stop.
+     */
+    private void startServerCheck(boolean all, List<String> keys) {
+        AtomicBoolean stop = new AtomicBoolean();
+        cancel = stop;
+        message = "";
+        progress.setIndeterminate(true);
+        setBusy(true, "Asking the server to check\u2026");
+        JSONObject args = keys != null ? Core.args("keys", String.join("\n", keys))
+                : all ? Core.args("all", true) : Core.args("tab", currentTab);
+        JSONObject poll = viewArgs();
+        new Thread(() -> {
+            JSONObject r = Core.run("check", args);
+            String why = r.optString("message");
+            if (!r.optBoolean("ok") && !why.startsWith("A check is already running")) {
+                ui.post(() -> finishServerCheck(r));
+                return;
+            }
+            boolean stopSent = false;
+            while (true) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (stop.get() && !stopSent) {
+                    Core.run("stop", null);
+                    stopSent = true;
+                }
+                JSONObject v = Core.run("view", poll);
+                JSONObject c = v.optJSONObject("check");
+                if (!v.optBoolean("ok") || c == null || !c.optBoolean("running")) {
+                    ui.post(() -> finishServerCheck(v));
+                    return;
+                }
+                ui.post(() -> {
+                    if (!isDestroyed() && busy) {
+                        progress.setIndeterminate(false);
+                        progress.setMax(Math.max(c.optInt("total"), 1));
+                        progress.setProgress(c.optInt("done"));
+                        status.setText(stop.get() ? "Stopping\u2026" : c.optString("text"));
+                    }
+                });
+            }
+        }, "RepoRoost server check").start();
+    }
+
+    private void finishServerCheck(JSONObject v) {
+        if (isDestroyed()) {
+            return;
+        }
+        cancel = null;
+        pull.setRefreshing(false);
+        setBusy(false, null);
+        if (v.optBoolean("ok")) {
+            message = v.optString("status");
+            refresh();
+        } else {
+            show(v);
+        }
     }
 
     private void showAddDialog(String text) {
@@ -1777,7 +1958,7 @@ public class MainActivity extends Activity {
         main.setOnClickListener(v -> {
             d.dismiss();
             if (update) {
-                show(Core.run("markSeen", Core.args("keys", key)));
+                act("markSeen", Core.args("keys", key));
             } else {
                 startCheck(Collections.singletonList(key), false);
             }
@@ -1869,11 +2050,11 @@ public class MainActivity extends Activity {
             () -> showTagsDialog(r),
             () -> showMoveDialog(r),
             () -> showRenameDialog(r),
-            () -> show(Core.run("favorite", Core.args("key", key))),
+            () -> act("favorite", Core.args("key", key)),
             () -> startCheck(Collections.singletonList(key), false),
             () -> openObtainium(obtainium),
             () -> confirm("Remove " + r.optString("title") + "?", "It is removed from RepoRoost (nothing changes on the server).", "Remove",
-                    () -> show(Core.run("remove", Core.args("key", key)))),
+                    () -> act("remove", Core.args("key", key))),
         };
         for (int i = 0; i < labels.length; i++) {
             if (!update && labels[i].equals("Check now")) {
@@ -2019,7 +2200,7 @@ public class MainActivity extends Activity {
                 .setTitle("Tags of " + r.optString("title"))
                 .setMessage("Separate tags with commas.")
                 .setView(padded(input))
-                .setPositiveButton("Save", (dlg, w) -> show(Core.run("setTags", Core.args("key", r.optString("key"), "text", input.getText().toString()))))
+                .setPositiveButton("Save", (dlg, w) -> act("setTags", Core.args("key", r.optString("key"), "text", input.getText().toString())))
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -2033,7 +2214,7 @@ public class MainActivity extends Activity {
                 .setTitle("Rename")
                 .setMessage("Leave empty to use the project's own name again.")
                 .setView(padded(input))
-                .setPositiveButton("Save", (dlg, w) -> show(Core.run("rename", Core.args("key", r.optString("key"), "text", input.getText().toString()))))
+                .setPositiveButton("Save", (dlg, w) -> act("rename", Core.args("key", r.optString("key"), "text", input.getText().toString())))
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -2085,21 +2266,22 @@ public class MainActivity extends Activity {
                 });
             });
         } else if (req == REQ_EXPORT) {
-            JSONObject r = Core.run("export", Core.args("now", Core.now()));
-            if (!r.optBoolean("ok")) {
-                show(r);
-                return;
-            }
-            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                if (out == null) {
-                    throw new IllegalStateException("no file");
+            call("export", Core.args("now", Core.now()), r -> {
+                if (!r.optBoolean("ok")) {
+                    show(r);
+                    return;
                 }
-                out.write(r.optString("text").getBytes(StandardCharsets.UTF_8));
-                message = "Exported " + r.optInt("count") + " projects with their tags, tag colours and auto-tag rules. The token is not included.";
-                refresh();
-            } catch (Exception e) {
-                alert("Export", "Could not write the file: " + e.getMessage());
-            }
+                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) {
+                        throw new IllegalStateException("no file");
+                    }
+                    out.write(r.optString("text").getBytes(StandardCharsets.UTF_8));
+                    message = "Exported " + r.optInt("count") + " projects with their tags, tag colours and auto-tag rules. The token is not included.";
+                    refresh();
+                } catch (Exception e) {
+                    alert("Export", "Could not write the file: " + e.getMessage());
+                }
+            });
         }
     }
 

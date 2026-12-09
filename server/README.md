@@ -3,7 +3,7 @@
 RepoRoost as a self-hosted web app: the same list and the same core (`reporoost-core`) as the
 Windows and Android apps, with a browser UI for PC and phone and checks that run on the server.
 
-**Version 0.1.0 features:** list, New releases, tabs (add, rename, colour, order, tab rules,
+**Features (0.1.0, 0.2.0):** list, New releases, tabs (add, rename, colour, order, tab rules,
 delete), tag chips and No tags, search (`tag:name`, `no:tags`), filters, sorting, add by URL or
 `owner/repo` (GitHub, GitLab, Codeberg, Gitea, Forgejo), Check for updates / Stop with progress,
 Mark as seen, release notes, tags, rename, favourites, move to tab, remove, Import (merge /
@@ -13,6 +13,10 @@ and Check on launch.
 
 Not yet: star sync, duplicate merging, editing auto-tag rules and tag colours (they come along in
 an imported list and are applied), notifications.
+
+**Android app (1.6.0+):** Settings > Server... connects the app to this server (address and password);
+it then shows and changes the server's list. It signs in with `POST /api/login` and sends the session
+as `Authorization: Bearer`. Sessions in use renew themselves.
 
 ## Build
 

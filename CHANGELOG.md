@@ -1,5 +1,19 @@
 # Changelog
 
+## [Android 1.6.0] - 2026-12-08
+
+Android only; Windows stays at 1.5.0. Needs a RepoRoost server 0.2.0 or newer for server mode.
+
+- **Server mode** (Settings > Server...): use the list of a RepoRoost server (the Docker web version) instead of the list on the phone. Sign in once with the server's password; the app keeps the server's session (not the password). Every change you make goes to the server, Check for updates and Check now ask the server to check and follow its progress, and Stop stops it. The token field is hidden: the server uses its own.
+- **Notifications in server mode**: "Notify about new releases" asks the server now and then and notifies about releases it has not notified before (the first time after connecting only remembers what is waiting).
+- The list on the phone is kept while connected and comes back when you disconnect. When the server cannot be reached (away from home without the VPN) the last list stays on screen with a message; a session the server no longer knows asks you to connect again.
+- In server mode the app never checks by itself (no check on launch, no resume job): the server does that on its own schedule.
+
+## [Server 0.2.0] - 2026-12-08
+
+- For the Android app: `POST /api/login` (JSON, answers a session id the app sends as `Authorization: Bearer`), `POST /api/logout`, and the operations `export`, `reorder` (drag to rearrange) and `check` with `keys` (Check now on one project). `view` also says whether Search all tabs is on.
+- Sessions in use renew themselves once less than half of their 30 days is left, so a browser or phone used now and then stays signed in.
+
 ## [Server 0.1.0] - 2026-12-08
 
 New: **RepoRoost server**, a self-hosted web version for Docker (`server/`, crate `reporoost-server`). Windows and Android are unchanged.

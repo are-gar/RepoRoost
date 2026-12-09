@@ -13,7 +13,8 @@ import java.util.Locale;
 
 /**
  * The Rust core (android/rust, which wraps reporoost-core). Every operation is one call:
- * {@code call(op, argsJson)} returns a JSON object with at least "ok" and often "message".
+ * {@code call(op, argsJson)} returns a JSON object with at least "ok" and often "message". In server
+ * mode the same operations go to the RepoRoost server instead ({@link Remote}).
  */
 final class Core {
     static {
@@ -24,7 +25,19 @@ final class Core {
 
     private static native String call(String op, String argsJson);
 
+    /** Operations that always stay in the app, also in server mode. */
+    private static boolean localOnly(String op) {
+        return op.equals("open") || op.equals("setToken") || op.equals("about");
+    }
+
+    /**
+     * Run an operation: on the local core, or in server mode on the RepoRoost server ({@link Remote};
+     * then never from the UI thread, see {@link MainActivity#call}).
+     */
     static JSONObject run(String op, JSONObject args) {
+        if (Remote.on() && !localOnly(op)) {
+            return Remote.call(op, args);
+        }
         String out = call(op, args == null ? "{}" : args.toString());
         try {
             return new JSONObject(out == null ? "" : out);
