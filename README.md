@@ -34,6 +34,7 @@ The same list on your phone or gaming handheld, using the same core as the Windo
 - **Landscape and handhelds** such as Retroid Pocket and AYN Odin: held sideways, the tabs sit in a sidebar beside the list and the details open from the right. It works with a **controller or D-pad**: A opens, B goes back, L1 / R1 switch tabs, X checks, Y searches, Start opens the menu, and holding A on a project moves it.
 - **Add to Obtainium**: if you use [Obtainium](https://github.com/ImranR98/Obtainium) to install apps from their releases, a project's details sheet can hand it the repository (the button shows only when Obtainium is installed).
 - *Import* a list exported from Windows (or *Export* one back), with tags, colours, rules and tabs. Merge or Replace.
+- **Server mode** (Settings > Server...): use the list of your own [RepoRoost server](#-reporoost-server-docker) instead of the one on the phone. The server checks on its own schedule; the app shows and changes its list and can notify you about new releases. Disconnect to get the phone's own list back.
 
 <table>
   <tr>
@@ -62,6 +63,10 @@ The same list on your phone or gaming handheld, using the same core as the Windo
 </table>
 
 To install, download `RepoRoost-Android-<version>.apk` from [Releases](https://github.com/are-gar/RepoRoost/releases) and open it on your phone (Android asks you to allow installs from that app once).
+
+## 🐓 RepoRoost server (Docker)
+
+A self-hosted web version for your home server: the same list and core in a browser (PC or phone, light and dark), with checks that run on the server on a schedule. One password login; the GitHub token stays on the server. The Android app can use it as its list (server mode). Build the image from this repository with `docker build -f server/Dockerfile -t reporoost-server .` and see [server/README.md](server/README.md) for the compose file. Keep it on your LAN or VPN.
 
 ## 🐓 What RepoRoost adds
 
@@ -248,6 +253,7 @@ The first build creates a signing key in `android\signing\`. **Keep a backup of 
 | `.github/workflows/ci.yml`, `build.yml` | CI on every push (core tests, Windows exe, Android APK); a manual cloud build |
 | `tools/win-test.ps1`, `tools/Shot.cs`, `tools/android-test.sh` | Test and screenshot helpers: drive the Windows app with window messages and PrintWindow (never simulated input), and the emulator with adb |
 | `build-android.bat` | Android build (calls `android/build.ps1`) |
+| `server/` | The web version for Docker, crate `reporoost-server`: web server, login, checks and scheduler (`src/`), the web page (`web/`), `Dockerfile` |
 
 ## 🥚 License
 
